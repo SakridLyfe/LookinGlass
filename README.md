@@ -218,6 +218,38 @@ feedback, so the comparison is as fair as it can be without photon timing.
   it woke. A resolution change (dock/undock) has not been tried yet. The log
   shows `V4L2_EVENT_SOURCE_CHANGE` → `renegotiating` → `streaming WxH`.
 
+## Audio
+
+LookinGlass plays the console's audio itself, like a native game. It reads
+the capture card's audio input and plays it to your default output. In the
+mixer it shows up as its own app (*lookinglass*), and it goes silent when the
+window closes.
+
+- **Volume bar.** Move the mouse and a bar appears at the bottom with a mute
+  button, a volume slider and the level. It fades out with the cursor after
+  2.5 s and stays up while you're using it. Dragging the slider unmutes.
+- **Mouse wheel**, **Up/Down**: volume ±5 %. **M**: mute.
+- **Saved.** Volume and mute are kept in `~/.config/lookinglass/settings.conf`.
+- **Engine.** cpal: the native PipeWire backend on Linux, WASAPI on Windows.
+  - LookinGlass asks PipeWire for 256-frame cycles (5.3 ms; change with
+    `--audio-quantum`). The input and output streams are grouped so they run
+    in the same cycle.
+  - A small buffer absorbs clock drift between the card and your output: it
+    trims build-up and counts underruns. The exit summary reports estimated
+    latency, underruns and trims.
+- **Options:** `--no-audio` turns it off; `--audio-input NAME` picks another
+  input (it matches the card by name by default).
+- **`switch2-audio`.** The old PipeWire loopback service also plays the card,
+  so with both running you hear the audio twice. LookinGlass detects this and
+  shows a warning in the bar. It also forces PipeWire's whole graph to
+  1024-frame (21 ms) cycles, which triples LookinGlass's audio latency. Turn
+  it off:
+  `systemctl --user disable --now switch2-audio`
+- **Driver setting.** The sc0710 option `keep_audio_alive=1`
+  (`/etc/modprobe.d/sc0710-audio.conf`) keeps the card's audio running
+  independently of video. That fixed a looping-audio artefact with the old
+  loopback, and it's harmless with in-app audio.
+
 ## Recording (Linux)
 
 LookinGlass records with
@@ -313,6 +345,8 @@ src/feedback/         wp_presentation (Linux), stub elsewhere
 src/pacing.rs         vblank-phase pacing
 src/overlay.rs        right-click menu (egui)
 src/record.rs         recording / instant replay via gpu-screen-recorder (Linux)
+src/audio.rs          game audio: card input -> default output, volume/mute (cpal)
+src/settings.rs       persisted settings (volume, mute)
 src/stats.rs          per-frame records, summary, CSV
 src/clock.rs          shared monotonic timebase
 packaging/            .desktop template + icon (used by install.sh)

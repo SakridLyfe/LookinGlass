@@ -3,6 +3,7 @@
 //! Every captured frame is uploaded and presented as soon as it is dequeued;
 //! there is no render tick. See README.md.
 
+mod audio;
 mod capture;
 mod clock;
 mod feedback;
@@ -11,6 +12,7 @@ mod overlay;
 mod record;
 mod pacing;
 mod render;
+mod settings;
 mod stats;
 
 use anyhow::{Context, Result, bail};
@@ -40,9 +42,13 @@ lookinglass [options]
   --replay-secs N      instant replay length (default 60)
   --record-dir PATH    where recordings go (default ~/Videos/LookinGlass)
   --record-audio NAME  audio input for recordings (default: the card's own; none = off)
+  --no-audio           don't play the card's audio
+  --audio-input NAME   audio input to play (default: the card's own)
+  --audio-quantum N    audio frames per cycle (default 256 = 5.3 ms)
   --restart-every SECS force a capture renegotiation periodically (tests recovery)
   --pace on|off        vblank-phase pacing on fixed-refresh outputs (default on)
 right-click: menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
+audio: mouse wheel or Up/Down = volume, M = mute (bar at the bottom shows on mouse move)
 recording (right-click > Recording): Alt+F9 start/stop recording, Alt+F10 save replay
 keys: F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
 
@@ -62,6 +68,9 @@ struct Args {
     replay_secs: u32,
     record_dir: Option<String>,
     record_audio: Option<String>,
+    no_audio: bool,
+    audio_input: Option<String>,
+    audio_quantum: u32,
 }
 
 fn parse_args() -> Result<Args> {
@@ -81,6 +90,9 @@ fn parse_args() -> Result<Args> {
         replay_secs: 60,
         record_dir: None,
         record_audio: None,
+        no_audio: false,
+        audio_input: None,
+        audio_quantum: 256,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -109,6 +121,9 @@ fn parse_args() -> Result<Args> {
             "--replay-secs" => a.replay_secs = val()?.parse::<u32>()?.clamp(5, 3600),
             "--record-dir" => a.record_dir = Some(val()?),
             "--record-audio" => a.record_audio = Some(val()?),
+            "--no-audio" => a.no_audio = true,
+            "--audio-input" => a.audio_input = Some(val()?),
+            "--audio-quantum" => a.audio_quantum = val()?.parse()?,
             "--restart-every" => a.restart_every = Some(val()?.parse()?),
             "--pace" => a.pace = val()? != "off",
             "-h" | "--help" => {
@@ -164,6 +179,11 @@ struct App {
     pending_rec: Option<(overlay::MenuAction, u64)>,
     card_name: String,
     mods: winit::keyboard::ModifiersState,
+    audio: Option<audio::Audio>,
+    audio_note: Option<String>,
+    settings: settings::Settings,
+    /// When settings last changed and haven't been saved yet.
+    settings_dirty_ns: Option<u64>,
     /// LOOKINGLASS_TEST_INPUT="secs kind x y; ..." (kind r/l/m): scripted
     /// pointer input for testing the menu without a mouse.
     test_input: Vec<(f64, char, f32, f32)>,
@@ -253,6 +273,11 @@ impl App {
 
     fn show_cursor(&mut self) {
         self.last_cursor_move_ns = now_ns();
+        if self.audio.is_some() {
+            if let Some(o) = self.overlay.as_mut() {
+                o.set_bar_visible(true);
+            }
+        }
         if self.cursor_hidden {
             if let Some(w) = self.window() {
                 w.set_cursor_visible(true);
@@ -276,6 +301,8 @@ impl App {
             rec: self.rec_status(),
             rec_pending: self.pending_rec.is_some(),
             format_note: self.mailbox.format_note.lock().unwrap().clone(),
+            volume: self.audio.as_ref().map(|a| (a.shared.volume(), a.shared.muted())),
+            audio_note: self.audio_note.clone(),
         };
         let Some(o) = self.overlay.as_mut() else { return };
         for a in o.run(&w, &info) {
@@ -318,11 +345,41 @@ impl App {
                     let _ = std::process::Command::new("xdg-open").arg(r.dir()).spawn();
                 }
             }
+            SetVolume(v) => self.set_volume(v),
+            ToggleMute => {
+                if let Some(a) = &self.audio {
+                    let m = !a.shared.muted();
+                    a.shared.set_muted(m);
+                    self.settings.set("muted", m);
+                    self.settings_dirty_ns = Some(now_ns());
+                }
+                self.show_cursor();
+            }
             SetCardFormat(pf) => {
                 if self.last_format.map(|f| f.pixel) != Some(pf) {
                     self.mailbox.request_pixel_format(pf);
                 }
             }
+        }
+    }
+
+    fn set_volume(&mut self, v: f32) {
+        if let Some(a) = &self.audio {
+            let v = v.clamp(0.0, 1.0);
+            a.shared.set_volume(v);
+            if v > 0.0 {
+                a.shared.set_muted(false);
+                self.settings.set("muted", false);
+            }
+            self.settings.set("volume", format!("{v:.2}"));
+            self.settings_dirty_ns = Some(now_ns());
+        }
+        self.show_cursor();
+    }
+
+    fn nudge_volume(&mut self, delta: f32) {
+        if let Some(v) = self.audio.as_ref().map(|a| a.shared.volume()) {
+            self.set_volume(((v + delta) * 20.0).round() / 20.0);
         }
     }
 
@@ -414,6 +471,33 @@ impl App {
                 replay_secs: self.args.replay_secs,
                 audio: self.args.record_audio.clone(),
             }));
+        }
+        if !self.args.no_audio {
+            match audio::Audio::start(audio::Settings {
+                input: self.args.audio_input.clone(),
+                card_name: self.card_name.clone(),
+                quantum: self.args.audio_quantum,
+                volume: self.settings.get("volume").unwrap_or(0.8),
+                muted: self.settings.get("muted").unwrap_or(false),
+            }) {
+                Ok(a) => self.audio = Some(a),
+                Err(e) => {
+                    log::warn!("audio disabled: {e:#}");
+                    self.audio_note = Some(format!("No audio: {e:#}"));
+                }
+            }
+            #[cfg(target_os = "linux")]
+            if self.audio.is_some()
+                && std::process::Command::new("systemctl")
+                    .args(["--user", "is-active", "--quiet", "switch2-audio"])
+                    .status()
+                    .is_ok_and(|s| s.success())
+            {
+                let n = "switch2-audio is also playing the card: audio is doubled. \
+                         Turn it off: systemctl --user disable --now switch2-audio";
+                log::warn!("{n}");
+                self.audio_note = Some(n.into());
+            }
         }
         self.start_ns = now_ns();
         self.last_live_ns = self.start_ns;
@@ -536,7 +620,7 @@ impl App {
             c.source_change_events.load(Ordering::Relaxed),
             c.renegotiations.load(Ordering::Relaxed),
             self.pacer.describe(),
-        )
+        ) + &self.audio.as_ref().map(|a| format!("\n{}", a.summary())).unwrap_or_default()
     }
 
     fn header(&self) -> String {
@@ -631,6 +715,15 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorMoved { .. } => self.show_cursor(),
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::MouseWheel { delta, .. } if !self.overlay.as_ref().is_some_and(|o| o.menu_open()) => {
+                let lines = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
+                };
+                if lines != 0.0 {
+                    self.nudge_volume(0.05 * lines.signum());
+                }
+            }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && !event.repeat && !menu_keys && self.mods.alt_key() =>
             {
@@ -655,6 +748,9 @@ impl ApplicationHandler<UserEvent> for App {
                     Key::Named(NamedKey::F11) | Key::Character("f") => self.set_fullscreen(el, !fs),
                     Key::Named(NamedKey::Escape) if fs => self.set_fullscreen(el, false),
                     Key::Character("q") => el.exit(),
+                    Key::Character("m") => self.apply(el, overlay::MenuAction::ToggleMute),
+                    Key::Named(NamedKey::ArrowUp) => self.nudge_volume(0.05),
+                    Key::Named(NamedKey::ArrowDown) => self.nudge_volume(-0.05),
                     Key::Character("r") => {
                         log::info!("manual capture restart");
                         self.mailbox.force_renegotiate.store(true, Ordering::Relaxed);
@@ -698,6 +794,7 @@ impl ApplicationHandler<UserEvent> for App {
             let t = (now - self.start_ns) as f64 / 1e9;
             while self.test_input.first().is_some_and(|e| e.0 <= t) {
                 let (_, k, x, y) = self.test_input.remove(0);
+                self.show_cursor();
                 if let Some(o) = self.overlay.as_mut() {
                     o.inject(k, x, y);
                 }
@@ -746,13 +843,23 @@ impl ApplicationHandler<UserEvent> for App {
                 self.apply(el, a);
             }
         }
+        // Volume bar: hide 2.5 s after the mouse stops, unless it's in use.
+        if let Some(o) = self.overlay.as_mut() {
+            if o.bar_visible() && !o.bar_hovered && !o.menu_open() && now.saturating_sub(self.last_cursor_move_ns) > 2_500_000_000 {
+                o.set_bar_visible(false);
+            }
+        }
+        if self.settings_dirty_ns.is_some_and(|t| now - t > 1_000_000_000) {
+            self.settings.save();
+            self.settings_dirty_ns = None;
+        }
         // Fullscreen: hide an idle cursor after 2 s (never while the menu is open).
         if let Some(w) = self.window() {
-            let menu = self.overlay.as_ref().is_some_and(|o| o.menu_open());
+            let menu = self.overlay.as_ref().is_some_and(|o| o.menu_open() || o.bar_hovered);
             if w.fullscreen().is_some()
                 && !menu
                 && !self.cursor_hidden
-                && now - self.last_cursor_move_ns > 2_000_000_000
+                && now.saturating_sub(self.last_cursor_move_ns) > 2_000_000_000
             {
                 w.set_cursor_visible(false);
                 self.cursor_hidden = true;
@@ -770,6 +877,9 @@ impl ApplicationHandler<UserEvent> for App {
         #[cfg(target_os = "linux")]
         if let Some(r) = &mut self.recorder {
             r.shutdown();
+        }
+        if self.settings_dirty_ns.take().is_some() {
+            self.settings.save();
         }
         self.mailbox.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.capture_thread.take() {
@@ -798,6 +908,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // Wayland objects must go while winit's wl_display is still alive.
         self.feedback = None;
+        self.audio = None;
         self.overlay = None;
         self.renderer = None;
     }
@@ -867,6 +978,10 @@ fn main() -> Result<()> {
         pending_rec: None,
         card_name: String::new(),
         mods: Default::default(),
+        audio: None,
+        audio_note: None,
+        settings: settings::Settings::load(),
+        settings_dirty_ns: None,
         test_input: std::env::var("LOOKINGLASS_TEST_INPUT")
             .unwrap_or_default()
             .split(';')

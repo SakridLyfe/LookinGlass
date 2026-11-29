@@ -122,7 +122,16 @@ where relevant.
    `lookinglass --fullscreen --duration 90 --csv win-fs.csv`, then the
    others.
 
-7. **Recording (later).**
+7. **Audio check.**
+   - `src/audio.rs` uses cpal, which is WASAPI on Windows, so it should work
+     unchanged. It finds the input whose name contains the card name from
+     the capture backend.
+   - If the Elgato driver names its audio endpoint differently, pass
+     `--audio-input "<part of the name>"`. The log lists all inputs when
+     nothing matches.
+   - WASAPI shared mode with a 256-frame request should give about 10 ms.
+     Measure it and note it in the README.
+8. **Recording (later).**
    - On Linux, recording runs GPU Screen Recorder as a second reader of the
      card (`src/record.rs`). On Windows the card can only be opened by one
      app at a time, so LookinGlass has to encode itself. Use a Media

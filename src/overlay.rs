@@ -27,6 +27,8 @@ pub enum MenuAction {
     SaveReplay,
     OpenRecordings,
     SetCardFormat(crate::capture::PixelFormat),
+    SetVolume(f32),
+    ToggleMute,
     RestartCapture,
     PrintStats,
     Quit,
@@ -54,6 +56,9 @@ pub struct MenuInfo {
     /// Waiting for the card to switch to YUYV before recording starts.
     pub rec_pending: bool,
     pub format_note: Option<String>,
+    /// (volume 0..1, muted) when audio is running.
+    pub volume: Option<(f32, bool)>,
+    pub audio_note: Option<String>,
 }
 
 fn mmss(secs: f64) -> String {
@@ -88,6 +93,10 @@ pub struct Overlay {
     /// Input arrived since egui last ran.
     dirty: bool,
     menu_open: bool,
+    /// Volume bar shown (mouse recently moved); egui runs every frame then.
+    bar_visible: bool,
+    /// Pointer is over the bar or dragging its slider: keep it up.
+    pub bar_hovered: bool,
     /// Synthetic input queued by the test hook.
     injected: Vec<egui::Event>,
     /// Tessellated output waiting to be painted.
@@ -108,7 +117,17 @@ impl Overlay {
             Some(device.limits().max_texture_dimension_2d as usize),
         );
         let renderer = egui_wgpu::Renderer::new(device, format, Default::default());
-        Overlay { ctx, state, renderer, dirty: false, menu_open: false, injected: Vec::new(), pending: None }
+        Overlay {
+            ctx,
+            state,
+            renderer,
+            dirty: false,
+            menu_open: false,
+            bar_visible: false,
+            bar_hovered: false,
+            injected: Vec::new(),
+            pending: None,
+        }
     }
 
     /// Feed a window event. Returns true if egui wants it (menu is using it).
@@ -133,7 +152,7 @@ impl Overlay {
     }
 
     /// Test hook: queue a synthetic pointer action at (x, y) in points.
-    /// kind: 'r' right click, 'l' left click, 'm' move.
+    /// kind: 'r' right click, 'l' left click, 'm' move, 'p'/'u' left press/release.
     pub fn inject(&mut self, kind: char, x: f32, y: f32) {
         let pos = egui::pos2(x, y);
         self.injected.push(egui::Event::PointerMoved(pos));
@@ -142,8 +161,14 @@ impl Overlay {
             'l' => Some(egui::PointerButton::Primary),
             _ => None,
         };
+        let phases: &[bool] = match kind {
+            'p' => &[true],
+            'u' => &[false],
+            _ => &[true, false],
+        };
+        let button = if matches!(kind, 'p' | 'u') { Some(egui::PointerButton::Primary) } else { button };
         if let Some(button) = button {
-            for pressed in [true, false] {
+            for &pressed in phases {
                 self.injected.push(egui::Event::PointerButton {
                     pos,
                     button,
@@ -155,23 +180,39 @@ impl Overlay {
         self.dirty = true;
     }
 
+    pub fn set_bar_visible(&mut self, v: bool) {
+        if v != self.bar_visible {
+            log::debug!("volume bar {}", if v { "shown" } else { "hidden" });
+            self.bar_visible = v;
+            self.dirty = true;
+            if !v {
+                self.bar_hovered = false;
+            }
+        }
+    }
+
+    pub fn bar_visible(&self) -> bool {
+        self.bar_visible
+    }
+
     pub fn menu_open(&self) -> bool {
         self.menu_open
     }
 
     /// Does the next presented frame need an egui pass?
     pub fn wants_frame(&self) -> bool {
-        self.dirty || self.menu_open || self.pending.is_some()
+        self.dirty || self.menu_open || self.bar_visible || self.pending.is_some()
     }
 
     /// Run the UI (if needed) and return the actions picked this frame.
     pub fn run(&mut self, window: &Window, info: &MenuInfo) -> Vec<MenuAction> {
-        if !(self.dirty || self.menu_open) {
+        if !(self.dirty || self.menu_open || self.bar_visible) {
             return Vec::new();
         }
         self.dirty = false;
         let mut actions = Vec::new();
         let mut open = false;
+        let mut hovered = false;
         let mut raw = self.state.take_egui_input(window);
         raw.events.append(&mut self.injected);
         // winit can report the same Wayland output more than once: keep the
@@ -314,13 +355,25 @@ impl Overlay {
                 }
             });
             open = bg.context_menu_opened();
+            if self.bar_visible {
+                log::trace!("drawing volume bar ({:?})", info.volume);
+                if let Some((vol, muted)) = info.volume {
+                    hovered = volume_bar(ui, vol, muted, info.audio_note.as_deref(), &mut actions);
+                }
+            }
         });
+        self.bar_hovered = hovered;
         if open != self.menu_open {
             log::debug!("menu {}", if open { "opened" } else { "closed" });
         }
         self.menu_open = open;
         self.state.handle_platform_output(window, out.platform_output);
+        if log::log_enabled!(log::Level::Trace) {
+            let clips: Vec<_> = out.shapes.iter().take(3).map(|c| c.clip_rect).collect();
+            log::trace!("egui shapes: {} clips {:?} ppp {}", out.shapes.len(), clips, out.pixels_per_point);
+        }
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        log::trace!("egui: {} primitives, screen {:?}", prims.len(), self.ctx.content_rect());
         self.pending = Some((prims, out.textures_delta, out.pixels_per_point));
         actions
     }
@@ -359,4 +412,82 @@ impl Overlay {
             self.renderer.free_texture(id);
         }
     }
+}
+
+/// Bottom-centre volume bar, drawn into the root UI above the video.
+/// Returns true while the pointer is on it.
+fn volume_bar(ui: &mut egui::Ui, vol: f32, muted: bool, note: Option<&str>, actions: &mut Vec<MenuAction>) -> bool {
+    let screen = ui.max_rect();
+    let size = egui::vec2(380.0, if note.is_some() { 66.0 } else { 44.0 });
+    let rect = egui::Rect::from_center_size(
+        egui::pos2(screen.center().x, screen.bottom() - 28.0 - size.y / 2.0),
+        size,
+    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)));
+    egui::Frame::new()
+        .fill(egui::Color32::from_black_alpha(190))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::symmetric(14, 8))
+        .show(&mut child, |ui| {
+            ui.set_min_width(rect.width() - 28.0);
+            ui.horizontal(|ui| {
+                if speaker_icon(ui, vol, muted)
+                    .on_hover_text(if muted { "Unmute (M)" } else { "Mute (M)" })
+                    .clicked()
+                {
+                    actions.push(MenuAction::ToggleMute);
+                }
+                let mut v = vol;
+                ui.spacing_mut().slider_width = 240.0;
+                let r = ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false));
+                if r.changed() {
+                    actions.push(MenuAction::SetVolume(v));
+                }
+                ui.label(
+                    egui::RichText::new(if muted { "Muted".to_string() } else { format!("{:>3.0}%", vol * 100.0) }).monospace(),
+                );
+            });
+            if let Some(n) = note {
+                ui.label(egui::RichText::new(n).small().color(egui::Color32::from_rgb(240, 190, 90)));
+            }
+        });
+    ui.rect_contains_pointer(rect) || ui.ctx().egui_is_using_pointer()
+}
+
+/// Clickable speaker glyph (egui's bundled fonts lack the emoji): a cone,
+/// plus 0-2 sound waves by volume, or an X when muted.
+fn speaker_icon(ui: &mut egui::Ui, vol: f32, muted: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(24.0, 22.0), egui::Sense::click());
+    let p = ui.painter();
+    let col = if resp.hovered() { egui::Color32::WHITE } else { egui::Color32::from_gray(210) };
+    let c = rect.center();
+    let (x0, y) = (c.x - 9.0, c.y);
+    let cone = vec![
+        egui::pos2(x0, y - 3.0),
+        egui::pos2(x0 + 4.0, y - 3.0),
+        egui::pos2(x0 + 9.0, y - 8.0),
+        egui::pos2(x0 + 9.0, y + 8.0),
+        egui::pos2(x0 + 4.0, y + 3.0),
+        egui::pos2(x0, y + 3.0),
+    ];
+    p.add(egui::Shape::convex_polygon(cone, col, egui::Stroke::NONE));
+    let stroke = egui::Stroke::new(1.8, col);
+    if muted || vol == 0.0 {
+        let (a, b) = (egui::pos2(c.x + 3.0, y - 4.0), egui::pos2(c.x + 10.0, y + 4.0));
+        p.line_segment([a, b], stroke);
+        p.line_segment([egui::pos2(a.x, b.y), egui::pos2(b.x, a.y)], stroke);
+    } else {
+        let waves = if vol < 0.5 { 1 } else { 2 };
+        for i in 0..waves {
+            let r = 5.0 + 4.5 * i as f32;
+            let pts: Vec<egui::Pos2> = (0..=8)
+                .map(|k| {
+                    let t = -0.9 + 1.8 * k as f32 / 8.0;
+                    egui::pos2(c.x + 1.0 + r * t.cos(), y + r * t.sin())
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, stroke));
+        }
+    }
+    resp
 }
