@@ -6,6 +6,7 @@
 mod capture;
 mod clock;
 mod feedback;
+mod overlay;
 mod pacing;
 mod render;
 mod stats;
@@ -35,6 +36,7 @@ lookinglass [options]
   --warmup N           frames excluded from the summary (default 60)
   --restart-every SECS force a capture renegotiation periodically (tests recovery)
   --pace on|off        vblank-phase pacing on fixed-refresh outputs (default on)
+right-click: menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
 keys: F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
 
 struct Args {
@@ -119,6 +121,17 @@ struct App {
     last_forced_ns: u64,
     dumped: bool,
     fatal: Option<anyhow::Error>,
+    overlay: Option<overlay::Overlay>,
+    /// Last window size while not fullscreen ("Windowed" restores it).
+    windowed_size: Option<PhysicalSize<u32>>,
+    /// Size we asked for; re-asserted once if the compositor's
+    /// leave-fullscreen configure overrides it.
+    pending_size: Option<PhysicalSize<u32>>,
+    last_cursor_move_ns: u64,
+    cursor_hidden: bool,
+    /// LOOKINGLASS_TEST_INPUT="secs kind x y; ..." (kind r/l/m): scripted
+    /// pointer input for testing the menu without a mouse.
+    test_input: Vec<(f64, char, f32, f32)>,
 }
 
 impl App {
@@ -132,15 +145,103 @@ impl App {
         m
     }
 
-    fn set_fullscreen(&self, el: &ActiveEventLoop, on: bool) {
+    fn set_fullscreen(&mut self, el: &ActiveEventLoop, on: bool) {
         let Some(r) = &self.renderer else { return };
         if on {
             let m = self.monitor(el).or_else(|| r.window.current_monitor());
-            r.window.set_fullscreen(Some(Fullscreen::Borderless(m)));
+            self.enter_fullscreen(m);
         } else {
-            r.window.set_fullscreen(None);
+            self.leave_fullscreen(self.windowed_size);
         }
-        r.window.set_cursor_visible(!on);
+    }
+
+    fn window(&self) -> Option<Arc<Window>> {
+        self.renderer.as_ref().map(|r| r.window.clone())
+    }
+
+    fn enter_fullscreen(&self, m: Option<winit::monitor::MonitorHandle>) {
+        if let Some(w) = self.window() {
+            w.set_fullscreen(Some(Fullscreen::Borderless(m)));
+        }
+    }
+
+    /// Leave fullscreen (if needed) and size the window to `size`.
+    fn leave_fullscreen(&mut self, size: Option<PhysicalSize<u32>>) {
+        let Some(w) = self.window() else { return };
+        if w.fullscreen().is_some() {
+            w.set_fullscreen(None);
+        }
+        if let Some(sz) = size {
+            self.pending_size = Some(sz);
+            self.request_size(sz);
+        }
+        self.show_cursor();
+    }
+
+    /// Ask for a window size. Some backends (winit on Wayland) apply it at
+    /// once and return the new size without a `Resized` event, so resize the
+    /// swapchain right away in that case.
+    fn request_size(&mut self, sz: PhysicalSize<u32>) {
+        let Some(r) = self.renderer.as_mut() else { return };
+        if let Some(now) = r.window.request_inner_size(sz) {
+            log::debug!("resized to {}x{} (applied immediately)", now.width, now.height);
+            r.resize(now.width, now.height);
+            if self.pending_size == Some(now) {
+                self.pending_size = None;
+            }
+            if r.window.fullscreen().is_none() {
+                self.windowed_size = Some(now);
+            }
+        }
+    }
+
+    fn show_cursor(&mut self) {
+        self.last_cursor_move_ns = now_ns();
+        if self.cursor_hidden {
+            if let Some(w) = self.window() {
+                w.set_cursor_visible(true);
+            }
+            self.cursor_hidden = false;
+        }
+    }
+
+    /// Run the menu UI if it has input or is open, and apply what was picked.
+    fn run_overlay(&mut self, el: &ActiveEventLoop) {
+        let Some(w) = self.window() else { return };
+        let Some(o) = self.overlay.as_mut() else { return };
+        if !o.wants_frame() {
+            return;
+        }
+        let sz = w.inner_size();
+        let info = overlay::MenuInfo {
+            fullscreen: w.fullscreen().is_some(),
+            source: self.last_format.map(|f| (f.width, f.height)),
+            window_inner: (sz.width, sz.height),
+        };
+        for a in o.run(&w, &info) {
+            log::info!("menu: {a:?}");
+            self.apply(el, a);
+        }
+    }
+
+    fn apply(&mut self, el: &ActiveEventLoop, a: overlay::MenuAction) {
+        use overlay::MenuAction::*;
+        let Some(w) = self.window() else { return };
+        let fs = w.fullscreen().is_some();
+        match a {
+            FullscreenCurrent => self.enter_fullscreen(w.current_monitor()),
+            FullscreenOn(i) => self.enter_fullscreen(w.available_monitors().nth(i)),
+            WindowedRestore => self.leave_fullscreen(self.windowed_size),
+            WindowedContent(cw, ch) => {
+                let sz = PhysicalSize::new(cw, ch);
+                self.windowed_size = Some(sz);
+                self.leave_fullscreen(Some(sz));
+            }
+            ToggleFullscreen => self.set_fullscreen(el, !fs),
+            RestartCapture => self.mailbox.force_renegotiate.store(true, Ordering::Relaxed),
+            PrintStats => println!("{}", self.stats.summary(&self.header(), &self.counters())),
+            Quit => el.exit(),
+        }
     }
 
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
@@ -157,9 +258,7 @@ impl App {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(self.monitor(el))));
         }
         let window = Arc::new(el.create_window(attrs)?);
-        if self.args.fullscreen {
-            window.set_cursor_visible(false);
-        }
+        self.windowed_size = Some(PhysicalSize::new(fmt.width, fmt.height));
         #[cfg(target_os = "linux")]
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -178,8 +277,10 @@ impl App {
                 log::warn!("presentation feedback unavailable: {e:#}");
             }
         }
-        let r = render::Renderer::new(&self.instance, window, self.args.present, self.args.latency)?;
+        let r = render::Renderer::new(&self.instance, window.clone(), self.args.present, self.args.latency)?;
+        self.overlay = Some(overlay::Overlay::new(&window, r.device(), r.surface_format()));
         self.renderer = Some(r);
+        self.last_cursor_move_ns = now_ns();
 
         let source = self.source.take().unwrap();
         let mb = self.mailbox.clone();
@@ -199,9 +300,10 @@ impl App {
         Ok(())
     }
 
-    fn on_frame(&mut self) {
+    fn on_frame(&mut self, el: &ActiveEventLoop) {
         let Some(frame) = self.mailbox.take() else { return };
         let t_take = now_ns();
+        self.run_overlay(el);
         let Some(r) = self.renderer.as_mut() else { return };
 
         // Windowed and sized to the old source: follow the new source size.
@@ -210,7 +312,11 @@ impl App {
             let sz = r.window.inner_size();
             log::info!("source changed: {old} -> {}", frame.format);
             if r.window.fullscreen().is_none() && (sz.width, sz.height) == (old.width, old.height) {
-                let _ = r.window.request_inner_size(PhysicalSize::new(frame.format.width, frame.format.height));
+                if let Some(now) =
+                    r.window.request_inner_size(PhysicalSize::new(frame.format.width, frame.format.height))
+                {
+                    r.resize(now.width, now.height);
+                }
             }
         }
         self.last_format = Some(frame.format);
@@ -228,7 +334,8 @@ impl App {
             0 => 16_666_667,
             mhz => (1e12 / mhz as f64) as u64,
         };
-        match r.render(|| {
+        let overlay = self.overlay.as_mut().filter(|o| o.wants_frame());
+        match r.render(overlay, || {
             held_ns = pacer.hold_ns(now_ns(), period);
             if held_ns > 0 {
                 std::thread::sleep(std::time::Duration::from_nanos(held_ns));
@@ -328,31 +435,63 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn user_event(&mut self, _el: &ActiveEventLoop, ev: UserEvent) {
+    fn user_event(&mut self, el: &ActiveEventLoop, ev: UserEvent) {
         match ev {
-            UserEvent::Frame => self.on_frame(),
+            UserEvent::Frame => self.on_frame(el),
         }
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
+        let video_idle = now_ns().saturating_sub(self.last_present_ns) > 100_000_000;
+        // `menu_keys`: the open menu is using the keyboard, so our shortcuts
+        // stay quiet. Everything else (resize, close, ...) is always handled.
+        let mut menu_keys = false;
+        if let Some(w) = self.window() {
+            if let Some(o) = self.overlay.as_mut() {
+                menu_keys = o.on_event(&w, &ev);
+                // With video flowing the menu updates on the next frame
+                // (<= 16.7 ms); without it, ask for a repaint.
+                if video_idle && o.wants_frame() {
+                    w.request_redraw();
+                }
+            }
+        }
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(sz) => {
                 if let Some(r) = &mut self.renderer {
+                    log::debug!("resized to {}x{} (fullscreen: {})", sz.width, sz.height, r.window.fullscreen().is_some());
                     r.resize(sz.width, sz.height);
                     r.window.request_redraw();
+                    if r.window.fullscreen().is_none() {
+                        match self.pending_size.take() {
+                            // The compositor restored an older size on leaving
+                            // fullscreen: ask once more for ours.
+                            Some(want) if want != sz => {
+                                if let Some(now) = r.window.request_inner_size(want) {
+                                    r.resize(now.width, now.height);
+                                }
+                            }
+                            _ => self.windowed_size = Some(sz),
+                        }
+                    }
                 }
             }
             WindowEvent::RedrawRequested => {
                 // Frames drive presentation. Only repaint here when frames
-                // are not flowing (startup, no signal, resize while paused).
-                if now_ns().saturating_sub(self.last_present_ns) > 100_000_000 {
+                // are not flowing (startup, no signal, menu without video).
+                if video_idle {
+                    self.run_overlay(el);
                     if let Some(r) = &mut self.renderer {
-                        let _ = r.render(|| {});
+                        let o = self.overlay.as_mut().filter(|o| o.wants_frame());
+                        let _ = r.render(o, || {});
                     }
                 }
             }
-            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat => {
+            WindowEvent::CursorMoved { .. } => self.show_cursor(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && !event.repeat && !menu_keys =>
+            {
                 let fs = self.renderer.as_ref().is_some_and(|r| r.window.fullscreen().is_some());
                 match event.logical_key.as_ref() {
                     Key::Named(NamedKey::F11) | Key::Character("f") => self.set_fullscreen(el, !fs),
@@ -397,8 +536,30 @@ impl ApplicationHandler<UserEvent> for App {
             self.last_live_ns = now;
             self.last_live_idx = self.stats.records.len();
         }
+        if !self.test_input.is_empty() && self.start_ns > 0 {
+            let t = (now - self.start_ns) as f64 / 1e9;
+            while self.test_input.first().is_some_and(|e| e.0 <= t) {
+                let (_, k, x, y) = self.test_input.remove(0);
+                if let Some(o) = self.overlay.as_mut() {
+                    o.inject(k, x, y);
+                }
+            }
+        }
+        // Fullscreen: hide an idle cursor after 2 s (never while the menu is open).
+        if let Some(w) = self.window() {
+            let menu = self.overlay.as_ref().is_some_and(|o| o.menu_open());
+            if w.fullscreen().is_some()
+                && !menu
+                && !self.cursor_hidden
+                && now - self.last_cursor_move_ns > 2_000_000_000
+            {
+                w.set_cursor_visible(false);
+                self.cursor_hidden = true;
+            }
+        }
         el.set_control_flow(ControlFlow::WaitUntil(
-            std::time::Instant::now() + std::time::Duration::from_millis(250),
+            std::time::Instant::now()
+                + std::time::Duration::from_millis(if self.test_input.is_empty() { 250 } else { 20 }),
         ));
     }
 
@@ -430,6 +591,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // Wayland objects must go while winit's wl_display is still alive.
         self.feedback = None;
+        self.overlay = None;
         self.renderer = None;
     }
 }
@@ -486,6 +648,19 @@ fn main() -> Result<()> {
         last_forced_ns: 0,
         dumped: false,
         fatal: None,
+        overlay: None,
+        windowed_size: None,
+        pending_size: None,
+        last_cursor_move_ns: 0,
+        cursor_hidden: false,
+        test_input: std::env::var("LOOKINGLASS_TEST_INPUT")
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|e| {
+                let p: Vec<&str> = e.split_whitespace().collect();
+                Some((p.first()?.parse().ok()?, p.get(1)?.chars().next()?, p.get(2)?.parse().ok()?, p.get(3)?.parse().ok()?))
+            })
+            .collect(),
     };
     app.stats.warmup = app.args.warmup;
     app.pacer.enabled = app.args.pace;

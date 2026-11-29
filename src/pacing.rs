@@ -22,6 +22,12 @@ const HIST: usize = 600;
 const MARGIN_MS: f64 = 0.3;
 const HYSTERESIS_MS: f64 = 0.5;
 const AFTER_VBLANK_MS: f64 = 0.3;
+/// A fixed-refresh display can't show a frame before the next vblank; one
+/// that appears more than this much earlier means VRR.
+const EARLY_TOLERANCE_MS: f64 = 0.25;
+const GRID_WINDOW: usize = 120;
+/// A learned "ambiguous zone" wider than this is noise, not a deadline.
+const MAX_ZONE_HALF_MS: f64 = 0.75;
 
 #[derive(Default)]
 pub struct Pacer {
@@ -34,6 +40,11 @@ pub struct Pacer {
     /// vblank make it; fewer miss. (centre, half-width of the ambiguous zone)
     deadline: Option<(f64, f64)>,
     late: bool,
+    /// Recent scanouts: did each respect the fixed refresh grid (shown no
+    /// earlier than the predicted next vblank)? Under VRR frames flip as soon
+    /// as they arrive, the grid (and any deadline learned from it) is
+    /// meaningless, and pacing must stay off.
+    on_grid: VecDeque<bool>,
     pub held: u64,
     pub held_ns: u64,
     pub switches: u64,
@@ -66,9 +77,20 @@ impl Pacer {
         ratio >= 0.98 && (ratio - ratio.round()).abs() < 0.01
     }
 
+    /// Confirmed fixed-refresh output: enough recent scanouts, nearly all on
+    /// the vblank grid.
+    pub fn fixed_grid(&self) -> bool {
+        self.on_grid.len() >= GRID_WINDOW / 2
+            && self.on_grid.iter().filter(|&&g| !g).count() * 20 < self.on_grid.len()
+    }
+
+    fn vrr_like(&self) -> bool {
+        self.on_grid.len() >= GRID_WINDOW / 2 && !self.fixed_grid()
+    }
+
     /// Decide how long to hold a present that is about to happen at `now`.
     pub fn hold_ns(&mut self, now: u64, source_period_ns: u64) -> u64 {
-        if !self.enabled || !self.integer_ratio(source_period_ns) {
+        if !self.enabled || !self.fixed_grid() || !self.integer_ratio(source_period_ns) {
             self.late = false;
             return 0;
         }
@@ -104,8 +126,20 @@ impl Pacer {
         if d_ms.is_nan() {
             return;
         }
-        let d = d_ms as f64;
         let latency = (t_shown as i64 - t_present as i64) as f64 / 1e6;
+        self.on_grid.push_back(latency + EARLY_TOLERANCE_MS >= d_ms as f64);
+        if self.on_grid.len() > GRID_WINDOW {
+            self.on_grid.pop_front();
+        }
+        if !self.fixed_grid() {
+            // VRR (or not yet confirmed): nothing to learn.
+            if self.vrr_like() && self.deadline.take().is_some() {
+                log::info!("pacing: scanouts are off the refresh grid (VRR); pacing off");
+                self.hist.clear();
+            }
+            return;
+        }
+        let d = d_ms as f64;
         let r_ms = self.refresh as f64 / 1e6;
         // Whole refreshes between the next vblank and the one it hit. The
         // compositor may always add a fixed pipeline depth (KWin: 1), so
@@ -116,24 +150,40 @@ impl Pacer {
             self.hist.pop_front();
         }
         let kmin = self.hist.iter().map(|h| h.1).min().unwrap_or(0);
-        let made_min =
-            self.hist.iter().filter(|h| h.1 == kmin).map(|h| h.0).fold(f64::INFINITY, f64::min);
-        let missed_max =
-            self.hist.iter().filter(|h| h.1 > kmin).map(|h| h.0).fold(f64::NEG_INFINITY, f64::max);
-        if made_min.is_finite() && missed_max.is_finite() {
-            let (lo, hi) = if missed_max < made_min { (missed_max, made_min) } else { (made_min, missed_max) };
-            let centre = (lo + hi) / 2.0;
-            let half = if missed_max < made_min { 0.0 } else { (hi - lo) / 2.0 };
-            if self.deadline.is_none() {
-                log::info!("pacing: compositor deadline ≈ {centre:.2} ms before vblank (±{half:.2})");
-            }
-            self.deadline = Some((centre, half));
+        // Percentiles, not min/max: an occasional compositor stall makes a
+        // frame "miss" with plenty of slack and must not widen the zone.
+        let mut made: Vec<f64> = self.hist.iter().filter(|h| h.1 == kmin).map(|h| h.0).collect();
+        let mut missed: Vec<f64> = self.hist.iter().filter(|h| h.1 > kmin).map(|h| h.0).collect();
+        if made.len() < 20 || missed.len() < 5 {
+            return;
         }
+        made.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        missed.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let made_lo = made[made.len() / 50];
+        let missed_hi = missed[missed.len() - 1 - missed.len() / 20];
+        let (lo, hi) = if missed_hi < made_lo { (missed_hi, made_lo) } else { (made_lo, missed_hi) };
+        let centre = (lo + hi) / 2.0;
+        let half = if missed_hi < made_lo { 0.0 } else { (hi - lo) / 2.0 };
+        if half > MAX_ZONE_HALF_MS {
+            // No clean boundary: the compositor isn't missing on a fixed
+            // deadline, so holding frames would only add latency.
+            if self.deadline.take().is_some() {
+                log::info!("pacing: no stable compositor deadline (±{half:.2} ms); pacing paused");
+            }
+            return;
+        }
+        if self.deadline.is_none() {
+            log::info!("pacing: compositor deadline ≈ {centre:.2} ms before vblank (±{half:.2})");
+        }
+        self.deadline = Some((centre, half));
     }
 
     pub fn describe(&self) -> String {
         if !self.enabled {
             return "phase pacing: off".into();
+        }
+        if self.vrr_like() {
+            return format!("phase pacing: idle (VRR: scanouts follow the source); held {} frames", self.held);
         }
         if self.refresh > 0 && self.held == 0 && self.deadline.is_some() && !self.integer_ratio(16_666_667) {
             return format!(

@@ -372,7 +372,19 @@ impl Renderer {
     /// Convert + blit + present. `before_present` runs right before
     /// `queue.present` (used to request Wayland presentation feedback for
     /// exactly this commit).
-    pub fn render(&mut self, before_present: impl FnOnce()) -> Result<RenderTimes> {
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn surface_format(&self) -> wgpu::TextureFormat {
+        self.config.format
+    }
+
+    pub fn render(
+        &mut self,
+        overlay: Option<&mut crate::overlay::Overlay>,
+        before_present: impl FnOnce(),
+    ) -> Result<RenderTimes> {
         let mut t = RenderTimes { t_upload: now_ns(), ..Default::default() };
         let st = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(st) | wgpu::CurrentSurfaceTexture::Suboptimal(st) => st,
@@ -428,6 +440,9 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
+        }
+        if let Some(o) = overlay {
+            o.paint(&self.device, &self.queue, &mut enc, &view, (self.config.width, self.config.height));
         }
         self.queue.submit([enc.finish()]);
         t.t_submit = now_ns();

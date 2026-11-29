@@ -63,10 +63,31 @@ Options (`--help`):
 | `--restart-every SECS` | force capture renegotiation periodically (tests recovery) |
 | `--warmup N` | frames left out of the summary (default 60) |
 
+### Menu (right-click), like an OBS projector
+
+| item | click it | hover it |
+|---|---|---|
+| **Fullscreen ▸** | fullscreen on the display the window is on | pick a display (name, resolution, refresh rate) |
+| **Windowed ▸** | back to the previous window size | pick a **content** size: 480p · SD, 720p · HD, 1080p · Full HD, 1440p · QHD, 2160p · 4K UHD |
+| Restart capture | | |
+| Print stats to log | | |
+| Quit | | |
+
+- Content sizes set the video area (not the window frame) to exactly that
+  many pixels, using the source's aspect ratio. The entry matching the source
+  is marked *(source, 1:1)*, and the current size is highlighted.
+- Double-clicking the video toggles fullscreen.
+- In fullscreen the cursor hides after 2 s idle.
+- The menu is drawn with egui on the same GPU. It costs nothing while closed,
+  and about 0.1 ms per frame while open.
+
 Keys: **F11**/**F** toggle fullscreen, **Esc** leave fullscreen, **Q** quit,
 **R** restart capture, **S** print stats so far.
 
 `LOOKINGLASS_BUFFERS=N` changes the V4L2 buffer count (default 4).
+`LOOKINGLASS_TEST_INPUT="secs kind x y; ..."` (kind `r`/`l`/`m`: right
+click, left click, move; positions in points) scripts pointer input, to test
+the menu without a mouse.
 `RUST_LOG=debug` shows pacing decisions.
 
 ## How it works
@@ -115,7 +136,11 @@ capture thread (V4L2)                 main thread (winit event loop)
   - It holds frames that would present inside the ambiguous zone until just
     after the vblank, so they land where a miss would have put them anyway.
   - Hysteresis keeps it on one side of the deadline.
-  - With VRR nothing is ever late, so it stays idle.
+  - VRR is detected automatically. A fixed-refresh display can never show a
+    frame before the next predicted vblank; under VRR that happens all the
+    time. When it does, pacing switches itself off.
+  - Deadline learning uses percentiles, so a one-off compositor stall can't
+    widen the hold zone. It pauses if no clean boundary emerges.
 
 ## Measurements (2026-11-29)
 
@@ -144,8 +169,15 @@ Notes:
 - On fixed refresh, KWin adds one refresh of pipeline: a present is shown at
   the vblank after next. The miss boundary is only ~0.2–0.3 ms before
   vblank, and the source/display phase sweeps through a full 4.17 ms cycle
-  about every 38 s. Pacing cuts judder 7× for +0.9 ms mean latency. Use
-  `--pace off` if you prefer the latency.
+  about every 38 s. How much judder you get depends on where that phase
+  sits. Across 90 s runs on DP-5:
+  - unpaced: 48 and 179 blips
+  - paced: 7, 25 and 97 blips, for +0.6–0.9 ms mean latency
+
+  Use `--pace off` if you prefer the latency.
+- An early pacing version wrongly held frames under VRR (1–3 ms holds, a few
+  blips per 20 s). It is fixed: VRR runs now report `phase pacing: idle
+  (VRR …)` with 0 frames held.
 - Wayland gives clients no control over window placement. Windowed runs
   landed on whichever output KWin chose, so one landed on the 144 Hz
   monitor. Avoid non-multiple refresh rates for a 60 Hz source.
@@ -213,6 +245,7 @@ src/render.rs         wgpu renderer
 src/common.wgsl, convert.wgsl, blit.wgsl
 src/feedback/         wp_presentation (Linux), stub elsewhere
 src/pacing.rs         vblank-phase pacing
+src/overlay.rs        right-click menu (egui)
 src/stats.rs          per-frame records, summary, CSV
 src/clock.rs          shared monotonic timebase
 packaging/            .desktop template + icon (used by install.sh)
