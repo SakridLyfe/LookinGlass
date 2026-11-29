@@ -22,6 +22,24 @@ same time), then **latency**.
 - Per-frame instrumentation, including real scanout times from Wayland
   `wp_presentation` feedback, and a p50/p99 summary on exit.
 
+## Install (Linux)
+
+```sh
+./install.sh --args "--fullscreen --monitor DP-6"   # first time: set what the menu entry runs
+./install.sh                                        # later: rebuild + update, keeps those args
+./install.sh --uninstall
+```
+
+This installs, per user and with no root needed:
+- `~/.local/bin/lookinglass`
+- a **LookinGlass** entry in the app menu and KRunner, with an icon. Right-click
+  it and choose *Open Windowed* for a window.
+- the icon
+
+The arguments are saved in `~/.config/lookinglass/launch-args`. With no menu
+terminal, each run's exit summary goes to
+`~/.local/state/lookinglass/last-run.txt`.
+
 ## Build and run
 
 ```sh
@@ -197,4 +215,6 @@ src/feedback/         wp_presentation (Linux), stub elsewhere
 src/pacing.rs         vblank-phase pacing
 src/stats.rs          per-frame records, summary, CSV
 src/clock.rs          shared monotonic timebase
+packaging/            .desktop template + icon (used by install.sh)
+install.sh            per-user install / update / uninstall
 ```

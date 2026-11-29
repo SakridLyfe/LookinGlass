@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=LookinGlass
+GenericName=HDMI Capture Viewer
+Comment=Low-latency viewer for consoles on an HDMI capture card
+Exec=@BIN@ @ARGS@
+Icon=lookinglass
+Terminal=false
+Categories=AudioVideo;Video;Player;
+Keywords=capture;hdmi;elgato;console;switch;v4l2;
+StartupWMClass=lookinglass
+StartupNotify=true
+Actions=windowed;
+
+[Desktop Action windowed]
+Name=Open Windowed
+Exec=@BIN@

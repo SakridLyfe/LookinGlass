@@ -413,7 +413,15 @@ impl ApplicationHandler<UserEvent> for App {
                 self.stats.apply_feedback(tag, f);
             }
         }
-        println!("{}", self.stats.summary(&self.header(), &self.counters()));
+        let summary = self.stats.summary(&self.header(), &self.counters());
+        println!("{summary}");
+        // Launched from the app menu there is no terminal: keep the last
+        // run's summary in a file too.
+        if let Some(path) = summary_path() {
+            if std::fs::create_dir_all(path.parent().unwrap()).is_ok() && std::fs::write(&path, &summary).is_ok() {
+                println!("summary saved to {}", path.display());
+            }
+        }
         if let Some(p) = &self.args.csv {
             match self.stats.write_csv(p) {
                 Ok(()) => println!("per-frame timings written to {p}"),
@@ -424,6 +432,17 @@ impl ApplicationHandler<UserEvent> for App {
         self.feedback = None;
         self.renderer = None;
     }
+}
+
+/// $XDG_STATE_HOME/lookinglass/last-run.txt (Linux), %LOCALAPPDATA%\LookinGlass\last-run.txt (Windows).
+fn summary_path() -> Option<std::path::PathBuf> {
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let dir = if cfg!(windows) {
+        env("LOCALAPPDATA")?.join("LookinGlass")
+    } else {
+        env("XDG_STATE_HOME").or_else(|| env("HOME").map(|h| h.join(".local/state")))?.join("lookinglass")
+    };
+    Some(dir.join("last-run.txt"))
 }
 
 fn main() -> Result<()> {
