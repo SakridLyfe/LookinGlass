@@ -69,6 +69,8 @@ Options (`--help`):
 |---|---|---|
 | **Fullscreen ▸** | fullscreen on the display the window is on | pick a display (name, resolution, refresh rate) |
 | **Windowed ▸** | back to the previous window size | pick a **content** size: 480p · SD, 720p · HD, 1080p · Full HD, 1440p · QHD, 2160p · 4K UHD |
+| **Recording ▸** | | start/stop recording, instant replay on/off, save replay, open folder (see [Recording](#recording-linux)) |
+| **Card format ▸** | | BGR3 · full colour (4:4:4) or YUYV · recordable (4:2:2) |
 | Restart capture | | |
 | Print stats to log | | |
 | Quit | | |
@@ -216,12 +218,72 @@ feedback, so the comparison is as fair as it can be without photon timing.
   it woke. A resolution change (dock/undock) has not been tried yet. The log
   shows `V4L2_EVENT_SOURCE_CHANGE` → `renegotiating` → `streaming WxH`.
 
+## Recording (Linux)
+
+LookinGlass records with
+[GPU Screen Recorder](https://git.dec05eba.com/gpu-screen-recorder/about/),
+reading **the capture card itself** next to the viewer. Recordings are the
+console's own frames at native resolution (2560×1440 HEVC, 60 fps), with the
+card's own audio (AAC). There's no upscaling, cursor, menu or notifications
+in them.
+
+| action | menu | key (window focused) |
+|---|---|---|
+| start / stop recording | Recording ▸ Start/Stop recording | **Alt+F9** |
+| instant replay on / off | Recording ▸ Turn instant replay on/off | |
+| save the last N seconds | Recording ▸ Save replay | **Alt+F10** |
+| open the folder | Recording ▸ Open recordings folder | |
+
+- **Files** go to `~/Videos/LookinGlass/`:
+  - `LookinGlass_<date>.mp4`: plain recordings
+  - `Replay_<date>.mp4`: saved replays
+  - `Video_<date>.mp4`: recordings started while instant replay is on
+- **Pop-ups** use `gsr-notify`, the same ShadowPlay-style ones gsr-ui uses.
+- **Instant replay** keeps the last `--replay-secs` seconds (default 60) in
+  RAM. A regular recording can run at the same time: one GSR process does
+  both.
+- **Why the card switches to YUYV.** GSR's V4L2 input only reads YUYV, and the
+  card's format is shared by every app using it. So starting a recording or
+  replay switches the card from BGR3 to YUYV automatically, in ~6 ms with no
+  visible interruption.
+  - The viewer then shows 4:2:2 colour: slightly softer fine coloured edges,
+    hard to see in motion. Recordings lose nothing, since they're 4:2:0
+    either way.
+  - **Card format ▸ BGR3** switches back once you're done recording.
+  - The card keeps whichever format it was last set to, even after
+    LookinGlass closes. `--pixel-format yuyv|bgr3` sets it at launch.
+  - If another app (OBS) is streaming the card in BGR3, the switch is
+    refused. The menu and a pop-up say why, and nothing starts.
+- **Robustness.** If GSR exits unexpectedly, LookinGlass restarts it into a
+  new file, backing off 2, 4, 8… s. If the source changes resolution, the
+  recording is stopped (saved) and restarted at the new size. LookinGlass's
+  own capture restarts don't disturb a running recording.
+- **Audio** comes from the card's own input
+  (`alsa_input.pci-0000_03_00.0.stereo-fallback`, found automatically by
+  card name), independent of `switch2-audio`. Override it with
+  `--record-audio NAME`, or `none` for no audio.
+
+Measured (2026-11-29):
+- 8 s recording: 2560×1440 HEVC, 59.96 fps, AAC 48 kHz stereo.
+- Replays of 10.7 s (saved early) and 20.7 s (full 20 s buffer).
+- 8.0 s recording made during replay: exactly 480 frames.
+- Recording survived three viewer capture restarts.
+- After `kill -9` of GSR it auto-restarted in 2 s.
+- Viewing while recording, fullscreen VRR on DP-6: driver → screen
+  1.28 ms p50 / 1.57 ms p99, interval sd 0.20 ms, 2 blips in 33 s (within
+  run-to-run noise).
+
 ## Coexisting with OBS
 
-The viewer never sets the format or EDID, so it is safe to run while OBS
-holds the device. It streams whatever is negotiated. If OBS was started on
-YUYV, the viewer shows YUYV, converted on the GPU. Audio is out of scope: the
-`switch2-audio` PipeWire loopback handles it.
+The viewer only changes the card's format when you ask (Card format ▸, or
+starting a recording). Otherwise it streams whatever is negotiated, so it is
+safe to run while OBS holds the device. The driver refuses a format change
+while another app streams a different format.
+- If OBS was started on YUYV, the viewer shows YUYV, converted on the GPU.
+- If you leave the card in YUYV, OBS (set to BGR3) can switch it back only
+  when nothing else is using the card.
+
+Audio for live play is handled by the `switch2-audio` PipeWire loopback.
 
 ## Windows port: status and plan
 
@@ -250,6 +312,7 @@ src/common.wgsl, convert.wgsl, blit.wgsl
 src/feedback/         wp_presentation (Linux), stub elsewhere
 src/pacing.rs         vblank-phase pacing
 src/overlay.rs        right-click menu (egui)
+src/record.rs         recording / instant replay via gpu-screen-recorder (Linux)
 src/stats.rs          per-frame records, summary, CSV
 src/clock.rs          shared monotonic timebase
 packaging/            .desktop template + icon (used by install.sh)

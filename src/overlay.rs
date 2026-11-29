@@ -20,9 +20,28 @@ pub enum MenuAction {
     /// Windowed with the video area at exactly this many physical pixels.
     WindowedContent(u32, u32),
     ToggleFullscreen,
+    StartRecording,
+    StopRecording,
+    StartReplay,
+    StopReplay,
+    SaveReplay,
+    OpenRecordings,
+    SetCardFormat(crate::capture::PixelFormat),
     RestartCapture,
     PrintStats,
     Quit,
+}
+
+/// Recorder state shown in the menu (filled by `record.rs` on Linux).
+#[derive(Clone, Debug, Default)]
+pub struct RecStatus {
+    pub available: bool,
+    /// Seconds since the current recording started.
+    pub recording: Option<f64>,
+    /// Seconds since instant replay started.
+    pub replay: Option<f64>,
+    pub replay_secs: u32,
+    pub note: Option<String>,
 }
 
 /// Snapshot of app state the menu displays.
@@ -30,6 +49,20 @@ pub struct MenuInfo {
     pub fullscreen: bool,
     pub source: Option<(u32, u32)>,
     pub window_inner: (u32, u32),
+    pub pixel: Option<crate::capture::PixelFormat>,
+    pub rec: RecStatus,
+    /// Waiting for the card to switch to YUYV before recording starts.
+    pub rec_pending: bool,
+    pub format_note: Option<String>,
+}
+
+fn mmss(secs: f64) -> String {
+    let s = secs as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{:02}:{:02}", s / 60, s % 60)
+    }
 }
 
 /// Common content heights with their standard names. Widths follow the
@@ -203,6 +236,68 @@ impl Overlay {
                     actions.push(MenuAction::WindowedRestore);
                     ui.close();
                 }
+                ui.separator();
+                let rec = &info.rec;
+                let red = egui::Color32::from_rgb(235, 70, 70);
+                let rec_label = match (rec.recording, rec.replay) {
+                    (Some(t), _) => egui::RichText::new(format!("Recording  {}", mmss(t))).color(red),
+                    (None, Some(_)) => egui::RichText::new("Recording  (replay on)"),
+                    _ => egui::RichText::new("Recording"),
+                };
+                ui.menu_button(rec_label, |ui| {
+                    ui.set_min_width(260.0);
+                    if !rec.available {
+                        ui.label(rec.note.clone().unwrap_or_else(|| "Recording isn't available on this platform yet".into()));
+                        return;
+                    }
+                    if info.rec_pending {
+                        ui.label("Switching the card to YUYV…");
+                    } else if let Some(t) = rec.recording {
+                        if ui.button(egui::RichText::new(format!("Stop recording  {}      Alt+F9", mmss(t))).color(red)).clicked() {
+                            actions.push(MenuAction::StopRecording);
+                            ui.close();
+                        }
+                    } else if ui.button("Start recording      Alt+F9").clicked() {
+                        actions.push(MenuAction::StartRecording);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if rec.replay.is_some() {
+                        if ui.button(format!("Save replay (last {} s)      Alt+F10", rec.replay_secs)).clicked() {
+                            actions.push(MenuAction::SaveReplay);
+                            ui.close();
+                        }
+                        if ui.button("Turn instant replay off").clicked() {
+                            actions.push(MenuAction::StopReplay);
+                            ui.close();
+                        }
+                    } else if !info.rec_pending && ui.button(format!("Turn instant replay on ({} s)", rec.replay_secs)).clicked() {
+                        actions.push(MenuAction::StartReplay);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Open recordings folder").clicked() {
+                        actions.push(MenuAction::OpenRecordings);
+                        ui.close();
+                    }
+                    for note in [&info.format_note, &rec.note].into_iter().flatten() {
+                        ui.separator();
+                        ui.label(egui::RichText::new(note).weak());
+                    }
+                });
+                ui.menu_button("Card format", |ui| {
+                    use crate::capture::PixelFormat::*;
+                    for (pf, label) in [(Bgr24, "BGR3 · full colour (4:4:4)"), (Yuyv, "YUYV · recordable (4:2:2)")] {
+                        if ui.add(egui::Button::selectable(info.pixel == Some(pf), label)).clicked() {
+                            actions.push(MenuAction::SetCardFormat(pf));
+                            ui.close();
+                        }
+                    }
+                    if let Some(n) = &info.format_note {
+                        ui.separator();
+                        ui.label(egui::RichText::new(n).weak());
+                    }
+                });
                 ui.separator();
                 if ui.button("Restart capture").clicked() {
                     actions.push(MenuAction::RestartCapture);

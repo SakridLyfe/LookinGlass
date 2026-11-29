@@ -7,6 +7,8 @@ mod capture;
 mod clock;
 mod feedback;
 mod overlay;
+#[cfg(target_os = "linux")]
+mod record;
 mod pacing;
 mod render;
 mod stats;
@@ -34,9 +36,14 @@ lookinglass [options]
   --csv PATH           write per-frame timings on exit
   --dump PATH.ppm      save one GPU-converted frame (colour check)
   --warmup N           frames excluded from the summary (default 60)
+  --pixel-format F     switch the card to yuyv or bgr3 at start (default: keep)
+  --replay-secs N      instant replay length (default 60)
+  --record-dir PATH    where recordings go (default ~/Videos/LookinGlass)
+  --record-audio NAME  audio input for recordings (default: the card's own; none = off)
   --restart-every SECS force a capture renegotiation periodically (tests recovery)
   --pace on|off        vblank-phase pacing on fixed-refresh outputs (default on)
 right-click: menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
+recording (right-click > Recording): Alt+F9 start/stop recording, Alt+F10 save replay
 keys: F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
 
 struct Args {
@@ -51,6 +58,10 @@ struct Args {
     warmup: usize,
     pace: bool,
     restart_every: Option<f64>,
+    pixel_format: Option<capture::PixelFormat>,
+    replay_secs: u32,
+    record_dir: Option<String>,
+    record_audio: Option<String>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -66,6 +77,10 @@ fn parse_args() -> Result<Args> {
         warmup: 60,
         pace: true,
         restart_every: None,
+        pixel_format: None,
+        replay_secs: 60,
+        record_dir: None,
+        record_audio: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -83,6 +98,17 @@ fn parse_args() -> Result<Args> {
             "--csv" => a.csv = Some(val()?),
             "--dump" => a.dump = Some(val()?),
             "--warmup" => a.warmup = val()?.parse()?,
+            "--pixel-format" => {
+                a.pixel_format = match val()?.to_ascii_lowercase().as_str() {
+                    "yuyv" => Some(capture::PixelFormat::Yuyv),
+                    "bgr3" | "bgr" => Some(capture::PixelFormat::Bgr24),
+                    "keep" => None,
+                    v => bail!("bad --pixel-format {v} (yuyv, bgr3 or keep)"),
+                }
+            }
+            "--replay-secs" => a.replay_secs = val()?.parse::<u32>()?.clamp(5, 3600),
+            "--record-dir" => a.record_dir = Some(val()?),
+            "--record-audio" => a.record_audio = Some(val()?),
             "--restart-every" => a.restart_every = Some(val()?.parse()?),
             "--pace" => a.pace = val()? != "off",
             "-h" | "--help" => {
@@ -132,9 +158,18 @@ struct App {
     /// Fullscreen target waiting for the leave-fullscreen step to finish
     /// (compositors ignore an output change on an already-fullscreen window).
     pending_fullscreen: Option<(Option<winit::monitor::MonitorHandle>, u64)>,
+    #[cfg(target_os = "linux")]
+    recorder: Option<record::Recorder>,
+    /// Record/replay start waiting for the card to come up in YUYV.
+    pending_rec: Option<(overlay::MenuAction, u64)>,
+    card_name: String,
+    mods: winit::keyboard::ModifiersState,
     /// LOOKINGLASS_TEST_INPUT="secs kind x y; ..." (kind r/l/m): scripted
     /// pointer input for testing the menu without a mouse.
     test_input: Vec<(f64, char, f32, f32)>,
+    /// LOOKINGLASS_TEST_ACTIONS="secs action; ..." (start_recording,
+    /// stop_recording, start_replay, save_replay, stop_replay, yuyv, bgr3).
+    test_actions: Vec<(f64, String)>,
 }
 
 impl App {
@@ -229,8 +264,7 @@ impl App {
     /// Run the menu UI if it has input or is open, and apply what was picked.
     fn run_overlay(&mut self, el: &ActiveEventLoop) {
         let Some(w) = self.window() else { return };
-        let Some(o) = self.overlay.as_mut() else { return };
-        if !o.wants_frame() {
+        if !self.overlay.as_ref().is_some_and(|o| o.wants_frame()) {
             return;
         }
         let sz = w.inner_size();
@@ -238,7 +272,12 @@ impl App {
             fullscreen: w.fullscreen().is_some(),
             source: self.last_format.map(|f| (f.width, f.height)),
             window_inner: (sz.width, sz.height),
+            pixel: self.last_format.map(|f| f.pixel),
+            rec: self.rec_status(),
+            rec_pending: self.pending_rec.is_some(),
+            format_note: self.mailbox.format_note.lock().unwrap().clone(),
         };
+        let Some(o) = self.overlay.as_mut() else { return };
         for a in o.run(&w, &info) {
             log::info!("menu: {a:?}");
             self.apply(el, a);
@@ -262,7 +301,54 @@ impl App {
             RestartCapture => self.mailbox.force_renegotiate.store(true, Ordering::Relaxed),
             PrintStats => println!("{}", self.stats.summary(&self.header(), &self.counters())),
             Quit => el.exit(),
+            StartRecording | StartReplay => {
+                if self.last_format.is_some_and(|f| f.pixel == capture::PixelFormat::Yuyv) {
+                    self.run_rec(a);
+                } else {
+                    log::info!("recording needs YUYV: switching the card");
+                    self.mailbox.request_pixel_format(capture::PixelFormat::Yuyv);
+                    self.pending_rec = Some((a, now_ns()));
+                }
+            }
+            StopRecording | StopReplay | SaveReplay => self.run_rec(a),
+            OpenRecordings => {
+                #[cfg(target_os = "linux")]
+                if let Some(r) = &self.recorder {
+                    let _ = std::fs::create_dir_all(r.dir());
+                    let _ = std::process::Command::new("xdg-open").arg(r.dir()).spawn();
+                }
+            }
+            SetCardFormat(pf) => {
+                if self.last_format.map(|f| f.pixel) != Some(pf) {
+                    self.mailbox.request_pixel_format(pf);
+                }
+            }
         }
+    }
+
+    fn rec_status(&self) -> overlay::RecStatus {
+        #[cfg(target_os = "linux")]
+        if let Some(r) = &self.recorder {
+            return r.status();
+        }
+        overlay::RecStatus::default()
+    }
+
+    fn run_rec(&mut self, a: overlay::MenuAction) {
+        #[cfg(target_os = "linux")]
+        if let Some(r) = &mut self.recorder {
+            use overlay::MenuAction::*;
+            match a {
+                StartRecording => r.start_recording(),
+                StopRecording => r.stop_recording(),
+                StartReplay => r.start_replay(),
+                StopReplay => r.stop_replay(),
+                SaveReplay => r.save_replay(),
+                _ => {}
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = a;
     }
 
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
@@ -316,6 +402,19 @@ impl App {
                     r
                 })?,
         );
+        #[cfg(target_os = "linux")]
+        {
+            let dir = self.args.record_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(|| {
+                std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Videos/LookinGlass")
+            });
+            self.recorder = Some(record::Recorder::new(record::Settings {
+                device: self.args.device.clone(),
+                card_name: self.card_name.clone(),
+                dir,
+                replay_secs: self.args.replay_secs,
+                audio: self.args.record_audio.clone(),
+            }));
+        }
         self.start_ns = now_ns();
         self.last_live_ns = self.start_ns;
         Ok(())
@@ -332,6 +431,10 @@ impl App {
             let old = self.last_format.unwrap();
             let sz = r.window.inner_size();
             log::info!("source changed: {old} -> {}", frame.format);
+            #[cfg(target_os = "linux")]
+            if let Some(rec) = &mut self.recorder {
+                rec.restart_for_source_change();
+            }
             if r.window.fullscreen().is_none() && (sz.width, sz.height) == (old.width, old.height) {
                 if let Some(now) =
                     r.window.request_inner_size(PhysicalSize::new(frame.format.width, frame.format.height))
@@ -341,6 +444,12 @@ impl App {
             }
         }
         self.last_format = Some(frame.format);
+        // Recording waiting for YUYV: run it once this frame is shown.
+        let start_rec = if frame.format.pixel == capture::PixelFormat::Yuyv {
+            self.pending_rec.take().map(|(a, _)| a)
+        } else {
+            None
+        };
 
         r.upload(&frame);
         let (sequence, generation, t_capture, t_dequeue) =
@@ -397,6 +506,9 @@ impl App {
             }
         }
         self.pump_feedback();
+        if let Some(a) = start_rec {
+            self.run_rec(a);
+        }
     }
 
     fn pump_feedback(&mut self) {
@@ -518,6 +630,23 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::CursorMoved { .. } => self.show_cursor(),
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed && !event.repeat && !menu_keys && self.mods.alt_key() =>
+            {
+                match event.logical_key.as_ref() {
+                    Key::Named(NamedKey::F9) => {
+                        let a = if self.rec_status().recording.is_some() {
+                            overlay::MenuAction::StopRecording
+                        } else {
+                            overlay::MenuAction::StartRecording
+                        };
+                        self.apply(el, a);
+                    }
+                    Key::Named(NamedKey::F10) => self.apply(el, overlay::MenuAction::SaveReplay),
+                    _ => {}
+                }
+            }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed && !event.repeat && !menu_keys =>
             {
@@ -574,8 +703,48 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
+        if let Some((_, since)) = &self.pending_rec {
+            let note = self.mailbox.format_note.lock().unwrap().clone();
+            if note.is_some() || now - since > 5_000_000_000 {
+                let why = note.unwrap_or_else(|| "the card didn't switch to YUYV".into());
+                log::warn!("recording not started: {why}");
+                #[cfg(target_os = "linux")]
+                record::notify(&format!("Can't record: {why}"), "record");
+                self.pending_rec = None;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let ready = now.saturating_sub(self.last_present_ns) < 500_000_000
+                && self.last_format.is_some_and(|f| f.pixel == capture::PixelFormat::Yuyv);
+            if let Some(r) = &mut self.recorder {
+                r.poll(ready);
+            }
+        }
         if self.pending_fullscreen.as_ref().is_some_and(|p| now >= p.1) {
             self.finish_fullscreen_move();
+        }
+        if !self.test_actions.is_empty() && self.start_ns > 0 {
+            let t = (now - self.start_ns) as f64 / 1e9;
+            while self.test_actions.first().is_some_and(|e| e.0 <= t) {
+                let (_, name) = self.test_actions.remove(0);
+                use overlay::MenuAction::*;
+                let a = match name.as_str() {
+                    "start_recording" => StartRecording,
+                    "stop_recording" => StopRecording,
+                    "start_replay" => StartReplay,
+                    "save_replay" => SaveReplay,
+                    "stop_replay" => StopReplay,
+                    "yuyv" => SetCardFormat(capture::PixelFormat::Yuyv),
+                    "bgr3" => SetCardFormat(capture::PixelFormat::Bgr24),
+                    other => {
+                        log::warn!("unknown test action {other}");
+                        continue;
+                    }
+                };
+                log::info!("test action: {a:?}");
+                self.apply(el, a);
+            }
         }
         // Fullscreen: hide an idle cursor after 2 s (never while the menu is open).
         if let Some(w) = self.window() {
@@ -591,11 +760,17 @@ impl ApplicationHandler<UserEvent> for App {
         }
         el.set_control_flow(ControlFlow::WaitUntil(
             std::time::Instant::now()
-                + std::time::Duration::from_millis(if self.test_input.is_empty() { 250 } else { 20 }),
+                + std::time::Duration::from_millis(
+                    if self.test_input.is_empty() && self.test_actions.is_empty() { 250 } else { 20 },
+                ),
         ));
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        #[cfg(target_os = "linux")]
+        if let Some(r) = &mut self.recorder {
+            r.shutdown();
+        }
         self.mailbox.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.capture_thread.take() {
             let _ = t.join();
@@ -653,6 +828,7 @@ fn main() -> Result<()> {
 
     let source = capture::open(&args.device)?;
     let source_desc = source.describe();
+    let card_name = source.card_name();
     log::info!("capture: {source_desc}, current format {}", source.current_format());
 
     let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(event_loop.owned_display_handle()));
@@ -686,6 +862,11 @@ fn main() -> Result<()> {
         last_cursor_move_ns: 0,
         cursor_hidden: false,
         pending_fullscreen: None,
+        #[cfg(target_os = "linux")]
+        recorder: None,
+        pending_rec: None,
+        card_name: String::new(),
+        mods: Default::default(),
         test_input: std::env::var("LOOKINGLASS_TEST_INPUT")
             .unwrap_or_default()
             .split(';')
@@ -694,8 +875,20 @@ fn main() -> Result<()> {
                 Some((p.first()?.parse().ok()?, p.get(1)?.chars().next()?, p.get(2)?.parse().ok()?, p.get(3)?.parse().ok()?))
             })
             .collect(),
+        test_actions: std::env::var("LOOKINGLASS_TEST_ACTIONS")
+            .unwrap_or_default()
+            .split(';')
+            .filter_map(|e| {
+                let (t, a) = e.trim().split_once(' ')?;
+                Some((t.parse().ok()?, a.trim().to_string()))
+            })
+            .collect(),
     };
     app.stats.warmup = app.args.warmup;
+    app.card_name = card_name;
+    if let Some(pf) = app.args.pixel_format {
+        *app.mailbox.want_pixel.lock().unwrap() = Some(pf);
+    }
     app.pacer.enabled = app.args.pace;
     event_loop.run_app(&mut app)?;
     if let Some(e) = app.fatal {

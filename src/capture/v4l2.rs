@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 
 const VIDIOC_QUERYCAP: u64 = 0x8068_5600;
 const VIDIOC_G_FMT: u64 = 0xc0d0_5604;
+const VIDIOC_S_FMT: u64 = 0xc0d0_5605;
 const VIDIOC_REQBUFS: u64 = 0xc014_5608;
 const VIDIOC_QUERYBUF: u64 = 0xc058_5609;
 const VIDIOC_QBUF: u64 = 0xc058_560f;
@@ -353,7 +354,47 @@ impl V4l2Source {
         })
     }
 
-    fn start_stream(&self, generation: u64) -> Result<Stream> {
+    /// S_FMT to `pf` (same size), only when explicitly requested. The sc0710
+    /// driver returns EBUSY if another client streams a different format.
+    fn switch_pixel_format(&self, pf: PixelFormat, mailbox: &Mailbox) {
+        let mut f: Format = zeroed();
+        f.type_ = BUF_TYPE_VIDEO_CAPTURE;
+        if xioctl(self.raw(), VIDIOC_G_FMT, &mut f).is_err() {
+            return;
+        }
+        let want = match pf {
+            PixelFormat::Bgr24 => PIX_BGR24,
+            PixelFormat::Yuyv => PIX_YUYV,
+        };
+        if f.pix.pixelformat == want {
+            return;
+        }
+        f.pix.pixelformat = want;
+        f.pix.bytesperline = 0;
+        f.pix.sizeimage = 0;
+        match xioctl(self.raw(), VIDIOC_S_FMT, &mut f) {
+            Ok(()) if f.pix.pixelformat == want => log::info!("card format switched to {}", pf.name()),
+            Ok(()) => {
+                let note = format!("driver kept {:?} instead of {}", String::from_utf8_lossy(&f.pix.pixelformat.to_le_bytes()), pf.name());
+                log::warn!("{note}");
+                *mailbox.format_note.lock().unwrap() = Some(note);
+            }
+            Err(e) => {
+                let note = if e.raw_os_error() == Some(libc::EBUSY) {
+                    format!("can't switch to {}: another app (OBS?) is streaming the card in a different format", pf.name())
+                } else {
+                    format!("can't switch to {}: {e}", pf.name())
+                };
+                log::warn!("{note}");
+                *mailbox.format_note.lock().unwrap() = Some(note);
+            }
+        }
+    }
+
+    fn start_stream(&self, generation: u64, mailbox: &Mailbox) -> Result<Stream> {
+        if let Some(pf) = *mailbox.want_pixel.lock().unwrap() {
+            self.switch_pixel_format(pf, mailbox);
+        }
         let format = self.read_format()?;
         let mut rb = RequestBuffers {
             count: self.nbuf,
@@ -482,6 +523,10 @@ impl CaptureSource for V4l2Source {
         self.format
     }
 
+    fn card_name(&self) -> String {
+        self.card.clone()
+    }
+
     fn run(self: Box<Self>, mailbox: Arc<Mailbox>) -> Result<()> {
         let efd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         if efd < 0 {
@@ -494,7 +539,7 @@ impl CaptureSource for V4l2Source {
         self.subscribe_source_change()?;
 
         let mut generation = 1u64;
-        let mut stream = Some(self.start_stream(generation)?);
+        let mut stream = Some(self.start_stream(generation, &mailbox)?);
         let mut last_seq: Option<u32> = None;
         let mut last_frame_ns = now_ns();
         // Renegotiate at this time (debounces bursts of SOURCE_CHANGE events).
@@ -656,7 +701,7 @@ impl CaptureSource for V4l2Source {
                 last_reneg_ns = now_ns();
                 last_frame_ns = last_reneg_ns;
                 mailbox.counters.renegotiations.fetch_add(1, Ordering::Relaxed);
-                match self.start_stream(generation) {
+                match self.start_stream(generation, &mailbox) {
                     Ok(st) => stream = Some(st),
                     Err(e) => {
                         log::warn!("restart failed: {e:#}; retrying in 1 s");

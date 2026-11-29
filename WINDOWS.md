@@ -122,6 +122,19 @@ where relevant.
    `lookinglass --fullscreen --duration 90 --csv win-fs.csv`, then the
    others.
 
+7. **Recording (later).**
+   - On Linux, recording runs GPU Screen Recorder as a second reader of the
+     card (`src/record.rs`). On Windows the card can only be opened by one
+     app at a time, so LookinGlass has to encode itself. Use a Media
+     Foundation `IMFSinkWriter` with the NVENC hardware encoder (HEVC, MP4),
+     fed from the same frames the viewer shows, plus the card's audio
+     endpoint via WASAPI.
+   - The menu's Recording ▸ entries and Alt+F9 / Alt+F10 already exist; on
+     Windows they show "not available yet".
+   - Until then, NVIDIA App (ShadowPlay) instant replay with desktop capture
+     records the LookinGlass window. That's the displayed image, not native
+     card frames.
+
 ## Notes that carry over from Linux
 
 - **Shared, platform-neutral code:** the frame-driven loop (present on

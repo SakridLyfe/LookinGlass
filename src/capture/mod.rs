@@ -112,6 +112,12 @@ pub struct Mailbox {
     pub counters: CaptureCounters,
     pub stop: AtomicBool,
     pub force_renegotiate: AtomicBool,
+    /// Pixel format to switch the device to at the next (re)start; None =
+    /// keep whatever is negotiated. Only possible while no other client is
+    /// streaming a different format (the driver refuses otherwise).
+    pub want_pixel: Mutex<Option<PixelFormat>>,
+    /// Why the last requested format switch failed, for the UI.
+    pub format_note: Mutex<Option<String>>,
 }
 
 impl Mailbox {
@@ -122,6 +128,8 @@ impl Mailbox {
             counters: CaptureCounters::default(),
             stop: AtomicBool::new(false),
             force_renegotiate: AtomicBool::new(false),
+            want_pixel: Mutex::new(None),
+            format_note: Mutex::new(None),
         })
     }
 
@@ -146,6 +154,13 @@ impl Mailbox {
         drop(old);
     }
 
+    /// Ask the backend to restart the stream in `pf`.
+    pub fn request_pixel_format(&self, pf: PixelFormat) {
+        *self.want_pixel.lock().unwrap() = Some(pf);
+        *self.format_note.lock().unwrap() = None;
+        self.force_renegotiate.store(true, Ordering::Relaxed);
+    }
+
     pub fn stopping(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
@@ -157,6 +172,10 @@ pub trait CaptureSource: Send {
     fn describe(&self) -> String;
     /// Format the device will deliver when streaming starts.
     fn current_format(&self) -> FrameFormat;
+    /// Card name as reported by the driver (used to find its audio input).
+    fn card_name(&self) -> String {
+        String::new()
+    }
     fn run(self: Box<Self>, mailbox: Arc<Mailbox>) -> anyhow::Result<()>;
 }
 
