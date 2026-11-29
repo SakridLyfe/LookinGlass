@@ -191,6 +191,16 @@ impl Overlay {
         }
     }
 
+    /// Is the pointer (physical px, window-relative) over the volume bar's
+    /// area: the bar plus a margin, so it appears before you reach it.
+    pub fn in_bar_zone(&self, pos: (f64, f64), window_px: (u32, u32), has_note: bool) -> bool {
+        let ppp = self.ctx.pixels_per_point() as f64;
+        let (x, y) = (pos.0 / ppp, pos.1 / ppp);
+        let (w, h) = (window_px.0 as f64 / ppp, window_px.1 as f64 / ppp);
+        let (half_w, bar_h) = (BAR_W as f64 / 2.0 + 60.0, if has_note { BAR_H_NOTE } else { BAR_H } as f64);
+        (x - w / 2.0).abs() <= half_w && y >= h - BAR_BOTTOM as f64 - bar_h - 40.0
+    }
+
     pub fn bar_visible(&self) -> bool {
         self.bar_visible
     }
@@ -414,13 +424,19 @@ impl Overlay {
     }
 }
 
+// Volume bar geometry (points).
+const BAR_W: f32 = 380.0;
+const BAR_H: f32 = 44.0;
+const BAR_H_NOTE: f32 = 66.0;
+const BAR_BOTTOM: f32 = 28.0;
+
 /// Bottom-centre volume bar, drawn into the root UI above the video.
 /// Returns true while the pointer is on it.
 fn volume_bar(ui: &mut egui::Ui, vol: f32, muted: bool, note: Option<&str>, actions: &mut Vec<MenuAction>) -> bool {
     let screen = ui.max_rect();
-    let size = egui::vec2(380.0, if note.is_some() { 66.0 } else { 44.0 });
+    let size = egui::vec2(BAR_W, if note.is_some() { BAR_H_NOTE } else { BAR_H });
     let rect = egui::Rect::from_center_size(
-        egui::pos2(screen.center().x, screen.bottom() - 28.0 - size.y / 2.0),
+        egui::pos2(screen.center().x, screen.bottom() - BAR_BOTTOM - size.y / 2.0),
         size,
     );
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)));

@@ -48,7 +48,7 @@ lookinglass [options]
   --restart-every SECS force a capture renegotiation periodically (tests recovery)
   --pace on|off        vblank-phase pacing on fixed-refresh outputs (default on)
 right-click: menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
-audio: mouse wheel or Up/Down = volume, M = mute (bar at the bottom shows on mouse move)
+audio: mouse wheel or Up/Down = volume, M = mute (volume bar: hover the bottom centre)
 recording (right-click > Recording): Alt+F9 start/stop recording, Alt+F10 save replay
 keys: F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
 
@@ -182,6 +182,10 @@ struct App {
     audio: Option<audio::Audio>,
     audio_note: Option<String>,
     settings: settings::Settings,
+    /// Pointer position in the window (physical px), None when outside.
+    cursor_px: Option<(f64, f64)>,
+    /// Volume bar shown briefly after a wheel/key volume change.
+    bar_flash_until_ns: u64,
     /// When settings last changed and haven't been saved yet.
     settings_dirty_ns: Option<u64>,
     /// LOOKINGLASS_TEST_INPUT="secs kind x y; ..." (kind r/l/m): scripted
@@ -273,11 +277,6 @@ impl App {
 
     fn show_cursor(&mut self) {
         self.last_cursor_move_ns = now_ns();
-        if self.audio.is_some() {
-            if let Some(o) = self.overlay.as_mut() {
-                o.set_bar_visible(true);
-            }
-        }
         if self.cursor_hidden {
             if let Some(w) = self.window() {
                 w.set_cursor_visible(true);
@@ -354,6 +353,7 @@ impl App {
                     self.settings_dirty_ns = Some(now_ns());
                 }
                 self.show_cursor();
+                self.flash_bar();
             }
             SetCardFormat(pf) => {
                 if self.last_format.map(|f| f.pixel) != Some(pf) {
@@ -361,6 +361,24 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The volume bar shows only while the pointer is over its area (or it
+    /// is being dragged), plus a brief flash after wheel/key volume changes.
+    fn update_bar(&mut self) {
+        let Some(w) = self.window() else { return };
+        let sz = w.inner_size();
+        let has_note = self.audio_note.is_some();
+        let flash = now_ns() < self.bar_flash_until_ns;
+        let audio = self.audio.is_some();
+        let Some(o) = self.overlay.as_mut() else { return };
+        let in_zone = self.cursor_px.is_some_and(|p| o.in_bar_zone(p, (sz.width, sz.height), has_note));
+        o.set_bar_visible(audio && !o.menu_open() && (in_zone || o.bar_hovered || flash));
+    }
+
+    fn flash_bar(&mut self) {
+        self.bar_flash_until_ns = now_ns() + 1_200_000_000;
+        self.update_bar();
     }
 
     fn set_volume(&mut self, v: f32) {
@@ -380,6 +398,7 @@ impl App {
     fn nudge_volume(&mut self, delta: f32) {
         if let Some(v) = self.audio.as_ref().map(|a| a.shared.volume()) {
             self.set_volume(((v + delta) * 20.0).round() / 20.0);
+            self.flash_bar();
         }
     }
 
@@ -713,7 +732,15 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            WindowEvent::CursorMoved { .. } => self.show_cursor(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_px = Some((position.x, position.y));
+                self.show_cursor();
+                self.update_bar();
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor_px = None;
+                self.update_bar();
+            }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::MouseWheel { delta, .. } if !self.overlay.as_ref().is_some_and(|o| o.menu_open()) => {
                 let lines = match delta {
@@ -795,6 +822,11 @@ impl ApplicationHandler<UserEvent> for App {
             while self.test_input.first().is_some_and(|e| e.0 <= t) {
                 let (_, k, x, y) = self.test_input.remove(0);
                 self.show_cursor();
+                if let Some(w) = self.window() {
+                    let ppp = w.scale_factor() * 1.25; // egui zoom factor
+                    self.cursor_px = Some((x as f64 * ppp, y as f64 * ppp));
+                }
+                self.update_bar();
                 if let Some(o) = self.overlay.as_mut() {
                     o.inject(k, x, y);
                 }
@@ -843,19 +875,15 @@ impl ApplicationHandler<UserEvent> for App {
                 self.apply(el, a);
             }
         }
-        // Volume bar: hide 2.5 s after the mouse stops, unless it's in use.
-        if let Some(o) = self.overlay.as_mut() {
-            if o.bar_visible() && !o.bar_hovered && !o.menu_open() && now.saturating_sub(self.last_cursor_move_ns) > 2_500_000_000 {
-                o.set_bar_visible(false);
-            }
-        }
+        // Volume bar: follows the pointer zone, drags and flashes.
+        self.update_bar();
         if self.settings_dirty_ns.is_some_and(|t| now - t > 1_000_000_000) {
             self.settings.save();
             self.settings_dirty_ns = None;
         }
         // Fullscreen: hide an idle cursor after 2 s (never while the menu is open).
         if let Some(w) = self.window() {
-            let menu = self.overlay.as_ref().is_some_and(|o| o.menu_open() || o.bar_hovered);
+            let menu = self.overlay.as_ref().is_some_and(|o| o.menu_open() || o.bar_visible());
             if w.fullscreen().is_some()
                 && !menu
                 && !self.cursor_hidden
@@ -982,6 +1010,8 @@ fn main() -> Result<()> {
         audio_note: None,
         settings: settings::Settings::load(),
         settings_dirty_ns: None,
+        cursor_px: None,
+        bar_flash_until_ns: 0,
         test_input: std::env::var("LOOKINGLASS_TEST_INPUT")
             .unwrap_or_default()
             .split(';')

@@ -225,9 +225,11 @@ the capture card's audio input and plays it to your default output. In the
 mixer it shows up as its own app (*lookinglass*), and it goes silent when the
 window closes.
 
-- **Volume bar.** Move the mouse and a bar appears at the bottom with a mute
-  button, a volume slider and the level. It fades out with the cursor after
-  2.5 s and stays up while you're using it. Dragging the slider unmutes.
+- **Volume bar.** Point at the bottom centre of the video and a bar appears
+  with a mute button, a volume slider and the level. It stays while the
+  pointer is over that area (or you're dragging the slider) and hides when
+  you move away. Dragging the slider unmutes. Changing the volume with the
+  wheel or keys flashes the bar for ~1 s as feedback.
 - **Mouse wheel**, **Up/Down**: volume ±5 %. **M**: mute.
 - **Saved.** Volume and mute are kept in `~/.config/lookinglass/settings.conf`.
 - **Engine.** cpal: the native PipeWire backend on Linux, WASAPI on Windows.
