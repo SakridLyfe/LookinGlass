@@ -129,6 +129,9 @@ struct App {
     pending_size: Option<PhysicalSize<u32>>,
     last_cursor_move_ns: u64,
     cursor_hidden: bool,
+    /// Fullscreen target waiting for the leave-fullscreen step to finish
+    /// (compositors ignore an output change on an already-fullscreen window).
+    pending_fullscreen: Option<(Option<winit::monitor::MonitorHandle>, u64)>,
     /// LOOKINGLASS_TEST_INPUT="secs kind x y; ..." (kind r/l/m): scripted
     /// pointer input for testing the menu without a mouse.
     test_input: Vec<(f64, char, f32, f32)>,
@@ -159,8 +162,26 @@ impl App {
         self.renderer.as_ref().map(|r| r.window.clone())
     }
 
-    fn enter_fullscreen(&self, m: Option<winit::monitor::MonitorHandle>) {
-        if let Some(w) = self.window() {
+    fn enter_fullscreen(&mut self, m: Option<winit::monitor::MonitorHandle>) {
+        let Some(w) = self.window() else { return };
+        if w.fullscreen().is_some() {
+            let current = w.current_monitor().and_then(|c| c.name());
+            let target = m.as_ref().and_then(|t| t.name());
+            if target.is_none() || (current.is_some() && current == target) {
+                return; // already fullscreen there
+            }
+            // Moving between outputs: leave fullscreen, re-enter on the
+            // target once the compositor has unfullscreened us.
+            log::debug!("fullscreen move {current:?} -> {target:?}");
+            w.set_fullscreen(None);
+            self.pending_fullscreen = Some((m, now_ns() + 150_000_000));
+            return;
+        }
+        w.set_fullscreen(Some(Fullscreen::Borderless(m)));
+    }
+
+    fn finish_fullscreen_move(&mut self) {
+        if let (Some((m, _)), Some(w)) = (self.pending_fullscreen.take(), self.window()) {
             w.set_fullscreen(Some(Fullscreen::Borderless(m)));
         }
     }
@@ -460,10 +481,18 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(sz) => {
                 if let Some(r) = &mut self.renderer {
-                    log::debug!("resized to {}x{} (fullscreen: {})", sz.width, sz.height, r.window.fullscreen().is_some());
+                    log::debug!(
+                        "resized to {}x{} (fullscreen: {}, on {:?})",
+                        sz.width,
+                        sz.height,
+                        r.window.fullscreen().is_some(),
+                        r.window.current_monitor().and_then(|m| m.name())
+                    );
                     r.resize(sz.width, sz.height);
                     r.window.request_redraw();
-                    if r.window.fullscreen().is_none() {
+                    if r.window.fullscreen().is_none() && self.pending_fullscreen.is_some() {
+                        self.finish_fullscreen_move();
+                    } else if r.window.fullscreen().is_none() {
                         match self.pending_size.take() {
                             // The compositor restored an older size on leaving
                             // fullscreen: ask once more for ours.
@@ -544,6 +573,9 @@ impl ApplicationHandler<UserEvent> for App {
                     o.inject(k, x, y);
                 }
             }
+        }
+        if self.pending_fullscreen.as_ref().is_some_and(|p| now >= p.1) {
+            self.finish_fullscreen_move();
         }
         // Fullscreen: hide an idle cursor after 2 s (never while the menu is open).
         if let Some(w) = self.window() {
@@ -653,6 +685,7 @@ fn main() -> Result<()> {
         pending_size: None,
         last_cursor_move_ns: 0,
         cursor_hidden: false,
+        pending_fullscreen: None,
         test_input: std::env::var("LOOKINGLASS_TEST_INPUT")
             .unwrap_or_default()
             .split(';')

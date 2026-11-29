@@ -76,6 +76,9 @@ Options (`--help`):
 - Content sizes set the video area (not the window frame) to exactly that
   many pixels, using the source's aspect ratio. The entry matching the source
   is marked *(source, 1:1)*, and the current size is highlighted.
+- Moving between displays while already fullscreen works, but compositors
+  ignore an output change on a fullscreen window. So LookinGlass leaves
+  fullscreen and re-enters on the target (one ~2 ms blink).
 - Double-clicking the video toggles fullscreen.
 - In fullscreen the cursor hides after 2 s idle.
 - The menu is drawn with egui on the same GPU. It costs nothing while closed,
@@ -207,10 +210,11 @@ feedback, so the comparison is as fair as it can be without photon timing.
   restart completes in ~6 ms (STREAMOFF → … → STREAMON) and costs at most
   one frame.
 - Real signal loss and mode changes go through the same path, triggered by
-  `V4L2_EVENT_SOURCE_CHANGE` or the DV-timings watchdog. **Not yet verified
-  with a real unplug or Switch sleep.** To test it, run the viewer, then dock
-  and undock the Switch or change its output resolution, and check the log
-  for `V4L2_EVENT_SOURCE_CHANGE` → `renegotiating` → `streaming WxH`.
+  `V4L2_EVENT_SOURCE_CHANGE` or the DV-timings watchdog.
+- **Verified 2026-11-29 with a real signal loss.** The Switch went to sleep
+  from inactivity during a session, and the picture came back by itself when
+  it woke. A resolution change (dock/undock) has not been tried yet. The log
+  shows `V4L2_EVENT_SOURCE_CHANGE` → `renegotiating` → `streaming WxH`.
 
 ## Coexisting with OBS
 
