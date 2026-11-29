@@ -123,7 +123,7 @@ impl Stats {
     pub fn summary(&self, header: &str, counters: &str) -> String {
         let r = self.steady(0);
         let mut s = String::new();
-        let _ = writeln!(s, "\n=== hdmi-viewer summary ===\n{header}");
+        let _ = writeln!(s, "\n=== LookinGlass summary ===\n{header}");
         if r.len() < 2 {
             let _ = writeln!(s, "not enough frames ({})", r.len());
             return s;

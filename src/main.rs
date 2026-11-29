@@ -1,4 +1,4 @@
-//! hdmi-viewer: a low-latency, frame-driven viewer for HDMI capture cards.
+//! LookinGlass: a low-latency, frame-driven viewer for HDMI capture cards.
 //!
 //! Every captured frame is uploaded and presented as soon as it is dequeued;
 //! there is no render tick. See README.md.
@@ -23,7 +23,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 const HELP: &str = "\
-hdmi-viewer [options]
+lookinglass [options]
   --device PATH        capture device (default /dev/video0)
   --fullscreen         start fullscreen (borderless; lets KWin VRR follow the source)
   --monitor NAME       output for fullscreen, e.g. DP-6 (default: current)
@@ -146,12 +146,12 @@ impl App {
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
         let fmt = self.source.as_ref().unwrap().current_format();
         let mut attrs = Window::default_attributes()
-            .with_title(format!("hdmi-viewer — {}", self.args.device))
+            .with_title(format!("LookinGlass — {}", self.args.device))
             .with_inner_size(PhysicalSize::new(fmt.width, fmt.height));
         #[cfg(target_os = "linux")]
         {
             use winit::platform::wayland::WindowAttributesExtWayland;
-            attrs = attrs.with_name("hdmi-viewer", "hdmi-viewer");
+            attrs = attrs.with_name("lookinglass", "lookinglass");
         }
         if self.args.fullscreen {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(self.monitor(el))));

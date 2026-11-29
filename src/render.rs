@@ -73,7 +73,7 @@ impl Renderer {
         let adapter_info = format!("{} ({:?}, {})", info.name, info.backend, info.driver_info);
         let limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("hdmi-viewer"),
+            label: Some("lookinglass"),
             required_limits: wgpu::Limits {
                 max_texture_dimension_2d: limits.max_texture_dimension_2d,
                 ..wgpu::Limits::default()

@@ -1,4 +1,4 @@
-# hdmi-viewer
+# LookinGlass
 
 A dedicated low-latency viewer for HDMI capture cards. It replaces an OBS
 projector as the window you play consoles through. Built and measured
@@ -26,8 +26,8 @@ same time), then **latency**.
 
 ```sh
 cargo build --release
-./target/release/hdmi-viewer                              # windowed, 1:1 when it fits
-./target/release/hdmi-viewer --fullscreen --monitor DP-6  # fullscreen + VRR (recommended)
+./target/release/lookinglass                              # windowed, 1:1 when it fits
+./target/release/lookinglass --fullscreen --monitor DP-6  # fullscreen + VRR (recommended)
 ```
 
 Options (`--help`):
@@ -48,7 +48,7 @@ Options (`--help`):
 Keys: **F11**/**F** toggle fullscreen, **Esc** leave fullscreen, **Q** quit,
 **R** restart capture, **S** print stats so far.
 
-`HDMI_VIEWER_BUFFERS=N` changes the V4L2 buffer count (default 4).
+`LOOKINGLASS_BUFFERS=N` changes the V4L2 buffer count (default 4).
 `RUST_LOG=debug` shows pacing decisions.
 
 ## How it works
@@ -139,7 +139,7 @@ Source projector fullscreen on DP-5. It was measured earlier with the same
 driver, which delivers 59.997 fps with 0.1 ms interval jitter and a 0.012 ms
 kernel → userspace lag. OBS's render tick adds:
 
-| | OBS projector | hdmi-viewer |
+| | OBS projector | LookinGlass |
 |---|---|---|
 | wait for the app's render clock | 0–4.17 ms (tick at 240 fps, mean ≈ 2.08) | none: presents on dequeue |
 | dequeue → present submitted | tick wait + OBS render | 0.55 p50 / ≤ 0.86 p99 |
@@ -170,6 +170,9 @@ YUYV, the viewer shows YUYV, converted on the GPU. Audio is out of scope: the
 `switch2-audio` PipeWire loopback handles it.
 
 ## Windows port: status and plan
+
+Setup steps and the task list are in [WINDOWS.md](WINDOWS.md).
+
 
 - Shared and working: window, wgpu renderer, shaders, mailbox, stats,
   pacing logic.

@@ -279,7 +279,7 @@ impl V4l2Source {
         if caps & CAP_STREAMING == 0 {
             bail!("{path} does not support streaming I/O");
         }
-        let nbuf = std::env::var("HDMI_VIEWER_BUFFERS")
+        let nbuf = std::env::var("LOOKINGLASS_BUFFERS")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(4u32)
