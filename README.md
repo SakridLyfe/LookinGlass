@@ -1,0 +1,197 @@
+# hdmi-viewer
+
+A dedicated low-latency viewer for HDMI capture cards. It replaces an OBS
+projector as the window you play consoles through. Built and measured
+against an Elgato 4K60 Pro MK.2 (community `sc0710` driver) with a Nintendo
+Switch 2 at 2560x1440p60.
+
+Goals, in order: **smoothness** (every source frame on screen for exactly the
+same time), then **latency**.
+
+- Rust, `winit` + `wgpu`: native Wayland window and Vulkan on Linux;
+  D3D12/Vulkan on Windows with the same code.
+- Own V4L2 mmap streaming client. It never calls `S_FMT`, so it can run next
+  to OBS as an extra client in the already-negotiated format.
+- Frame-driven: each frame is uploaded and presented as soon as it is
+  dequeued. No render tick, so no tick quantisation and no clock beating
+  between a source clock and an app clock.
+- BGR3 and YUYV, converted on the GPU (BT.601/709, full/limited range from
+  `G_FMT`).
+- Recovers from signal loss and mode changes by itself
+  (`V4L2_EVENT_SOURCE_CHANGE` plus a DV-timings watchdog).
+- Per-frame instrumentation, including real scanout times from Wayland
+  `wp_presentation` feedback, and a p50/p99 summary on exit.
+
+## Build and run
+
+```sh
+cargo build --release
+./target/release/hdmi-viewer                              # windowed, 1:1 when it fits
+./target/release/hdmi-viewer --fullscreen --monitor DP-6  # fullscreen + VRR (recommended)
+```
+
+Options (`--help`):
+
+| option | meaning |
+|---|---|
+| `--device PATH` | capture device (default `/dev/video0`) |
+| `--fullscreen`, `--monitor NAME` | borderless fullscreen, on output `NAME` (e.g. `DP-6`) |
+| `--present mailbox\|fifo\|relaxed\|immediate` | swapchain present mode (default `mailbox`) |
+| `--latency N` | `desired_maximum_frame_latency` (default 1) |
+| `--pace on\|off` | vblank-phase pacing on fixed-refresh outputs (default on, see below) |
+| `--duration SECS` | quit after SECS (measurements) |
+| `--csv PATH` | per-frame timings on exit |
+| `--dump PATH.ppm` | save one GPU-converted frame (colour check) |
+| `--restart-every SECS` | force capture renegotiation periodically (tests recovery) |
+| `--warmup N` | frames left out of the summary (default 60) |
+
+Keys: **F11**/**F** toggle fullscreen, **Esc** leave fullscreen, **Q** quit,
+**R** restart capture, **S** print stats so far.
+
+`HDMI_VIEWER_BUFFERS=N` changes the V4L2 buffer count (default 4).
+`RUST_LOG=debug` shows pacing decisions.
+
+## How it works
+
+```
+capture thread (V4L2)                 main thread (winit event loop)
+ poll(fd, eventfd)                     UserEvent::Frame
+ DQBUF all ready, keep newest   ──►    mailbox.take()
+ mailbox.publish(frame) ─ wake ─►      write_texture (raw bytes, R8Uint)   ~0.43 ms
+ QBUF buffers the renderer             drop frame ─► buffer back to driver
+   handed back (eventfd)               convert pass (BGR/YUYV → RGBA8)
+ SOURCE_CHANGE / watchdog              blit pass (1:1 nearest or fit bilinear)
+   → STREAMOFF, unmap, REQBUFS 0,      [phase-pacing hold, fixed refresh only]
+     G_FMT, REQBUFS, mmap, STREAMON    wp_presentation.feedback + present
+```
+
+- **Capture** (`src/capture/`). The platform-neutral `CaptureSource` trait
+  feeds a single-slot "latest frame wins" `Mailbox`. `v4l2.rs` is the Linux
+  backend. `mf.rs` is the Windows Media Foundation stub, with the plan
+  written up in its header. Struct layouts and ioctl numbers were checked
+  against `<linux/videodev2.h>` and are asserted at compile time.
+- **Renegotiation**. The sc0710 driver keeps per-client vb2 queues. Format
+  is device-wide and `S_FMT` is refused while any client holds buffers, and
+  each client is locked to the size it had at `STREAMON`. So the viewer just
+  restarts its own stream with whatever `G_FMT` now reports. A
+  `QUERY_DV_TIMINGS` watchdog (every 0.5 s) and a "no frames for 3 s"
+  watchdog cover missed events.
+- **Render** (`src/render.rs`, `*.wgsl`). The raw bytes are uploaded as an
+  `R8Uint` texture `stride` wide. The convert pass writes RGBA8 at source
+  size. The blit pass draws it 1:1 with nearest sampling when the window
+  matches the source, otherwise aspect-correct and bilinear. The swapchain
+  is non-sRGB, so gamma-encoded capture data passes straight through.
+- **Feedback** (`src/feedback/`). The viewer attaches to winit's
+  `wl_display` as a foreign connection with its own queue and wraps the
+  window's `wl_surface`. It calls `wp_presentation.feedback` right before
+  each `vkQueuePresentKHR`. KWin reports `CLOCK_MONOTONIC`, the same clock
+  as V4L2 buffer timestamps, so driver timestamp → on screen is one
+  subtraction.
+- **Phase pacing** (`src/pacing.rs`). This applies only on fixed-refresh
+  outputs where the refresh rate is an integer multiple of the source rate
+  (60 → 60/120/240 Hz). There, the source drifts slowly in phase against
+  the compositor's latch deadline. Near that deadline, ±0.1 ms of noise
+  makes consecutive frames alternately catch or miss a refresh (12.5/20.8 ms
+  instead of 16.7 ms).
+  - The pacer learns the vblank grid and the deadline from feedback.
+  - It holds frames that would present inside the ambiguous zone until just
+    after the vblank, so they land where a miss would have put them anyway.
+  - Hysteresis keeps it on one side of the deadline.
+  - With VRR nothing is ever late, so it stays idle.
+
+## Measurements (2026-11-29)
+
+Setup: Ryzen 7 9850X3D, RTX 5080 (NVIDIA 620.73.04, Vulkan), KDE Plasma
+Wayland. Source is Switch 2 2560x1440 BGR3 at 60.000 Hz. Times are from the
+driver's capture timestamp, in ms. "On screen" is KWin's hardware-clock
+scanout time (feedback flags `vsync|hw_clock|hw_completion`).
+
+**App pipeline (every mode):** driver ts → dequeue 0.006 p50 / 0.02 p99.
+Dequeue → present submitted 0.55 p50 / 0.63–0.82 p99 (0.43 of that is the
+11 MB upload). No frames were superseded or dropped, and there were no
+sequence gaps.
+
+| mode | driver ts → on screen p50 / p99 / max | on-screen interval sd | judder (intervals off by > 2 ms) |
+|---|---|---|---|
+| **Fullscreen DP-6, 4K 240 Hz, VRR Automatic** | **1.24 / 1.35 / 1.44** | **0.047 ms** | **0 / 838** |
+| Fullscreen DP-5, 1080p 240 Hz fixed, pacing off (90 s) | 6.89 / 9.08 / 11.04 | 0.400 ms | 48 / 5338 |
+| Fullscreen DP-5, 1080p 240 Hz fixed, pacing on (90 s) | 7.96 / 9.78 / 9.95 | 0.153 ms | 7 / 5338 |
+| Windowed 2560x1440 on 240 Hz, no VRR, before pacing existed | 4.98 / 9.15 / 9.25 | 2.67 ms | 344 / 838 |
+| Windowed on HDMI-A-2 at 144 Hz | 6.09 / 8.97 / 8.99 | 3.40 ms | inherent: 144/60 = 2.4, cadence 13.9/20.8 |
+
+Notes:
+- **With VRR fullscreen, KWin flips each frame 0.68 ms after present**, so
+  the display runs at exactly the Switch's 60 Hz with no quantisation at
+  all. This is the mode to play in.
+- On fixed refresh, KWin adds one refresh of pipeline: a present is shown at
+  the vblank after next. The miss boundary is only ~0.2–0.3 ms before
+  vblank, and the source/display phase sweeps through a full 4.17 ms cycle
+  about every 38 s. Pacing cuts judder 7× for +0.9 ms mean latency. Use
+  `--pace off` if you prefer the latency.
+- Wayland gives clients no control over window placement. Windowed runs
+  landed on whichever output KWin chose, so one landed on the 144 Hz
+  monitor. Avoid non-multiple refresh rates for a 60 Hz source.
+
+### Compared with OBS
+
+The previous setup was OBS 33 (XWayland) with the canvas at 4K@240 and a
+Source projector fullscreen on DP-5. It was measured earlier with the same
+driver, which delivers 59.997 fps with 0.1 ms interval jitter and a 0.012 ms
+kernel → userspace lag. OBS's render tick adds:
+
+| | OBS projector | hdmi-viewer |
+|---|---|---|
+| wait for the app's render clock | 0–4.17 ms (tick at 240 fps, mean ≈ 2.08) | none: presents on dequeue |
+| dequeue → present submitted | tick wait + OBS render | 0.55 p50 / ≤ 0.86 p99 |
+| frame cadence before the compositor | 60 Hz sampled by a 240 Hz tick (beats) | exact source cadence |
+| compositor path | XWayland → KWin, fixed 240 Hz on DP-5 | native Wayland; VRR on DP-6 |
+| driver → on screen | not measured end to end (no feedback in OBS); ≥ tick + compositor ≈ 2–4 ms more than the fixed-refresh rows above | **1.24 ms p50 with VRR** |
+
+The OBS column is derived from the earlier measurements of its 240 fps tick,
+not from an end-to-end scanout trace. OBS doesn't expose presentation
+feedback, so the comparison is as fair as it can be without photon timing.
+
+## Recovery
+
+- Forced renegotiation (`--restart-every 4`, 4 restarts in 20 s): each
+  restart completes in ~6 ms (STREAMOFF → … → STREAMON) and costs at most
+  one frame.
+- Real signal loss and mode changes go through the same path, triggered by
+  `V4L2_EVENT_SOURCE_CHANGE` or the DV-timings watchdog. **Not yet verified
+  with a real unplug or Switch sleep.** To test it, run the viewer, then dock
+  and undock the Switch or change its output resolution, and check the log
+  for `V4L2_EVENT_SOURCE_CHANGE` → `renegotiating` → `streaming WxH`.
+
+## Coexisting with OBS
+
+The viewer never sets the format or EDID, so it is safe to run while OBS
+holds the device. It streams whatever is negotiated. If OBS was started on
+YUYV, the viewer shows YUYV, converted on the GPU. Audio is out of scope: the
+`switch2-audio` PipeWire loopback handles it.
+
+## Windows port: status and plan
+
+- Shared and working: window, wgpu renderer, shaders, mailbox, stats,
+  pacing logic.
+- `src/capture/mf.rs`: the Media Foundation source reader. Its header has
+  the plan: `MF_LOW_LATENCY`, native type with no converters, YUY2/NV12
+  (NV12 needs one more shader path), and media-type-changed handling as the
+  equivalent of `SOURCE_CHANGE`.
+- `src/clock.rs`: QPC timebase.
+- `src/feedback/`: DXGI frame statistics in place of `wp_presentation`.
+- Run it on the Windows machine with the Elgato driver, then compare.
+
+## Layout
+
+```
+src/main.rs           args, winit app, frame-driven loop, keys
+src/capture/mod.rs    CaptureSource trait, Frame, Mailbox, counters
+src/capture/v4l2.rs   Linux backend
+src/capture/mf.rs     Windows backend (stub)
+src/render.rs         wgpu renderer
+src/common.wgsl, convert.wgsl, blit.wgsl
+src/feedback/         wp_presentation (Linux), stub elsewhere
+src/pacing.rs         vblank-phase pacing
+src/stats.rs          per-frame records, summary, CSV
+src/clock.rs          shared monotonic timebase
+```

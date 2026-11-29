@@ -1,0 +1,19 @@
+[package]
+name = "hdmi-viewer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+env_logger = "0.11.12"
+log = "0.4.35"
+pollster = "1.0.3"
+raw-window-handle = "0.6"
+wgpu = "30.0.2"
+winit = "0.30.13"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
+wayland-backend = { version = "0.3.17", features = ["client_system"] }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client"] }
