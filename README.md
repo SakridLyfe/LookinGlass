@@ -245,6 +245,19 @@ window closes.
   1024-frame (21 ms) cycles, which triples LookinGlass's audio latency. Turn
   it off:
   `systemctl --user disable --now switch2-audio`
+- **Measured** (2026-11-29, `switch2-audio` off, PipeWire 1.6, output on a
+  USB headset): estimated capture → speaker latency ≈ **51 ms**, with
+  0 underruns, 0 trims and 0 errors on the card input. With the old loopback
+  running, the same estimate was ≈ 123 ms. The breakdown:
+  - ≈ 32 ms on the card side. The sc0710 delivers audio in DMA chunks of
+    about 1,021 frames (≈ 21 ms each, 47/s), so PipeWire needs 1,024 frames
+    of period and headroom on that input. Smaller values would drop out.
+    That's a hardware floor.
+  - ≈ 5 ms in the buffer: one 256-frame cycle.
+  - ≈ 13 ms on the output device.
+
+  Video reaches the screen ≈ 1.3 ms after capture, so audio trails the
+  picture by ~50 ms, about the same as many TVs' audio path.
 - **Driver setting.** The sc0710 option `keep_audio_alive=1`
   (`/etc/modprobe.d/sc0710-audio.conf`) keeps the card's audio running
   independently of video. That fixed a looping-audio artefact with the old
