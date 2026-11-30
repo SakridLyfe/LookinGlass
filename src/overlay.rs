@@ -44,7 +44,10 @@ pub enum MenuAction {
     /// Audio frames per cycle (Settings ▸ Audio buffer).
     SetAudioQuantum(u32),
     CenterWindow,
+    /// P: step the performance overlay to its next level.
     TogglePerf,
+    SetPerfLevel(OverlayLevel),
+    SetControllerLevel(OverlayLevel),
     SetVideoDevice(String),
     /// None = match the capture card automatically.
     SetAudioInput(Option<String>),
@@ -91,6 +94,62 @@ pub struct PerfData {
     pub rows: Vec<(String, String)>,
     /// Switch 2 controller bridge, while it's running.
     pub controller: Option<crate::controller::ControllerStats>,
+    /// Frames shown in the last second.
+    pub fps: usize,
+    pub level: OverlayLevel,
+    pub controller_level: OverlayLevel,
+}
+
+/// How much an overlay panel shows (Settings ▸ Performance / Controller
+/// overlay), like Steam's overlay levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OverlayLevel {
+    #[default]
+    Off,
+    /// One line of key numbers.
+    Compact,
+    /// The numbers, no graphs.
+    Text,
+    /// The graphs, no table.
+    Graphs,
+    /// Numbers and graphs.
+    Full,
+}
+
+impl OverlayLevel {
+    pub const ALL: [OverlayLevel; 5] = [Self::Off, Self::Compact, Self::Text, Self::Graphs, Self::Full];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Compact => "compact",
+            Self::Text => "text",
+            Self::Graphs => "graphs",
+            Self::Full => "full",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.as_str() == s)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Compact => "Compact (one line)",
+            Self::Text => "Text only",
+            Self::Graphs => "Graphs only",
+            Self::Full => "Full",
+        }
+    }
+    /// The next level, for the P key (wraps to Off).
+    pub fn next(self) -> Self {
+        let i = Self::ALL.iter().position(|l| *l == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+    fn rows(self) -> bool {
+        matches!(self, Self::Text | Self::Full)
+    }
+    fn graphs(self) -> bool {
+        matches!(self, Self::Graphs | Self::Full)
+    }
 }
 
 /// What LookinGlass does when it starts (Settings ▸ When LookinGlass opens).
@@ -148,8 +207,10 @@ pub struct MenuInfo {
     pub volume: Option<(f32, bool)>,
     pub audio_note: Option<String>,
     pub launch_mode: LaunchMode,
-    /// Some while the performance overlay is shown.
+    /// Some while either overlay panel is shown.
     pub perf: Option<PerfData>,
+    pub perf_level: OverlayLevel,
+    pub controller_level: OverlayLevel,
     pub devices: DeviceMenu,
     /// Draw the menu bar (enabled and windowed).
     pub menu_bar: bool,
@@ -561,7 +622,7 @@ const C_PICTURE: egui::Color32 = egui::Color32::from_rgb(74, 222, 128); // green
 const C_AUDIO: egui::Color32 = egui::Color32::from_rgb(192, 132, 252); // purple
 const C_APP: egui::Color32 = egui::Color32::from_rgb(96, 165, 250); // blue
 const C_INTERVAL: egui::Color32 = egui::Color32::from_rgb(251, 191, 36); // amber
-const C_ADAPTER: egui::Color32 = egui::Color32::from_rgb(34, 211, 238); // cyan
+const C_ADAPTER: egui::Color32 = egui::Color32::from_rgb(249, 115, 22); // orange
 const C_PRESS: egui::Color32 = egui::Color32::from_rgb(244, 114, 182); // pink
 const C_TEXT: egui::Color32 = egui::Color32::from_gray(220);
 const C_DIM: egui::Color32 = egui::Color32::from_gray(150);
@@ -589,40 +650,71 @@ fn row_color(label: &str) -> egui::Color32 {
     }
 }
 
+fn panel_frame() -> egui::Frame {
+    egui::Frame::new().fill(egui::Color32::from_black_alpha(200)).corner_radius(10.0).inner_margin(egui::Margin::same(12))
+}
+
+/// Top-left: the performance panel and/or the controller panel, each at its
+/// own level (Settings ▸ Performance overlay / Controller overlay).
 fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
     let screen = ui.max_rect();
-    let h = if d.controller.is_some() { 740.0 } else { 420.0 };
-    let rect = egui::Rect::from_min_size(screen.min + egui::vec2(14.0, 14.0 + top), egui::vec2(340.0, h));
+    let rect = egui::Rect::from_min_max(screen.min + egui::vec2(14.0, 14.0 + top), screen.max - egui::vec2(14.0, 14.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
-    egui::Frame::new()
-        .fill(egui::Color32::from_black_alpha(200))
-        .corner_radius(10.0)
-        .inner_margin(egui::Margin::same(12))
-        .show(&mut child, |ui| {
-            // Plain text: selectable labels would swallow the right-click
-            // that opens the menu.
-            ui.style_mut().interaction.selectable_labels = false;
-            ui.set_width(316.0);
-            ui.label(egui::RichText::new("Performance").strong());
-            ui.add_space(4.0);
-            egui::Grid::new("perf-rows").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
-                for (k, v) in &d.rows {
-                    ui.label(egui::RichText::new(k).small().color(row_color(k)));
-                    ui.label(egui::RichText::new(v).monospace().size(10.5));
-                    ui.end_row();
-                }
-            });
-            ui.add_space(6.0);
-            latency_graph(ui, d);
-            ui.add_space(4.0);
-            let n = d.nominal.max(1.0);
-            rich(ui, &[("Frame interval on screen", C_INTERVAL), (" (ms)", C_TEXT)]);
-            graph(ui, &[(&d.interval, C_INTERVAL)], n - 8.0, n + 8.0, Some(n));
-            if let Some(c) = &d.controller {
-                ui.add_space(8.0);
-                controller_section(ui, c);
+    // Plain text: selectable labels would swallow the right-click that opens the menu.
+    child.style_mut().interaction.selectable_labels = false;
+    if d.level != OverlayLevel::Off {
+        panel_frame().show(&mut child, |ui| performance_section(ui, d));
+        child.add_space(8.0);
+    }
+    if let Some(c) = d.controller.as_ref().filter(|_| d.controller_level != OverlayLevel::Off) {
+        panel_frame().show(&mut child, |ui| controller_section(ui, c, d.controller_level));
+    }
+}
+
+/// "a · b · c" in one line, each piece in its own colour.
+fn compact_line(ui: &mut egui::Ui, parts: &[(String, egui::Color32)]) {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::FontId::monospace(11.0);
+    for (i, (t, c)) in parts.iter().enumerate() {
+        if i > 0 {
+            job.append("  ·  ", 0.0, egui::TextFormat { font_id: font.clone(), color: C_DIM, ..Default::default() });
+        }
+        job.append(t, 0.0, egui::TextFormat { font_id: font.clone(), color: *c, ..Default::default() });
+    }
+    ui.label(job);
+}
+
+fn performance_section(ui: &mut egui::Ui, d: &PerfData) {
+    if d.level == OverlayLevel::Compact {
+        let mut parts = vec![(format!("{} fps", d.fps), C_TEXT), (format!("video {:.1} ms", p50(&d.latency)), C_PICTURE)];
+        if let Some(off) = d.sync_ms {
+            parts.push((format!("audio {off:+.0} ms"), C_AUDIO));
+        }
+        compact_line(ui, &parts);
+        return;
+    }
+    ui.set_width(316.0);
+    ui.label(egui::RichText::new("Performance").strong());
+    ui.add_space(4.0);
+    if d.level.rows() {
+        egui::Grid::new("perf-rows").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+            for (k, v) in &d.rows {
+                ui.label(egui::RichText::new(k).small().color(row_color(k)));
+                ui.label(egui::RichText::new(v).monospace().size(10.5));
+                ui.end_row();
             }
         });
+    }
+    if d.level.graphs() {
+        if d.level.rows() {
+            ui.add_space(6.0);
+        }
+        latency_graph(ui, d);
+        ui.add_space(4.0);
+        let n = d.nominal.max(1.0);
+        rich(ui, &[("Frame interval on screen", C_INTERVAL), (" (ms)", C_TEXT)]);
+        graph(ui, &[(&d.interval, C_INTERVAL)], n - 8.0, n + 8.0, Some(n));
+    }
 }
 
 fn p50(v: &[f32]) -> f32 {
@@ -644,10 +736,23 @@ fn p99(v: &[f32]) -> f32 {
 }
 
 /// Switch 2 controller bridge: report rate and where input waits.
-fn controller_section(ui: &mut egui::Ui, c: &crate::controller::ControllerStats) {
+fn controller_section(ui: &mut egui::Ui, c: &crate::controller::ControllerStats, level: OverlayLevel) {
+    let (a50, w50) = (p50(&c.adapter), p50(&c.wait));
+    if level == OverlayLevel::Compact {
+        let mut parts = vec![(
+            if c.connected { format!("controller {}/s", c.rate) } else { "controller not connected".to_string() },
+            C_TEXT,
+        )];
+        if c.connected && a50.is_finite() && w50.is_finite() {
+            parts.push((format!("press {w50:.0} ms", ), C_PRESS));
+            parts.push((format!("adapter {a50:.0} ms"), C_ADAPTER));
+        }
+        compact_line(ui, &parts);
+        return;
+    }
+    ui.set_width(316.0);
     ui.label(egui::RichText::new("Controller to console").strong());
     ui.add_space(2.0);
-    let (a50, w50) = (p50(&c.adapter), p50(&c.wait));
     let rows = [
         (
             "Link",
@@ -672,13 +777,18 @@ fn controller_section(ui: &mut egui::Ui, c: &crate::controller::ControllerStats)
             if a50.is_finite() && w50.is_finite() { format!("~{:.0} ms", a50 + w50) } else { "-".to_string() },
         ),
     ];
-    egui::Grid::new("perf-controller").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
-        for (k, v) in rows {
-            ui.label(egui::RichText::new(k).small().color(row_color(k)));
-            ui.label(egui::RichText::new(v).monospace().size(10.5));
-            ui.end_row();
-        }
-    });
+    if level.rows() {
+        egui::Grid::new("perf-controller").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+            for (k, v) in rows {
+                ui.label(egui::RichText::new(k).small().color(row_color(k)));
+                ui.label(egui::RichText::new(v).monospace().size(10.5));
+                ui.end_row();
+            }
+        });
+    }
+    if !level.graphs() {
+        return;
+    }
     ui.add_space(4.0);
     let top = |v: &[f32]| (v.iter().copied().fold(0.0f32, f32::max) * 1.25).clamp(10.0, 100.0);
     rich(ui, &[("Time in the adapter", C_ADAPTER), (", per packet (ms; line = link slot)", C_TEXT)]);
@@ -1102,9 +1212,26 @@ impl Menus<'_> {
         {
             self.act(ui, MenuAction::ToggleMenuBar);
         }
-        if ui.add(egui::Button::selectable(info.perf.is_some(), "Performance overlay      P")).clicked() {
-            self.act(ui, MenuAction::TogglePerf);
-        }
+        ui.menu_button(format!("Performance overlay: {}", info.perf_level.label()), |ui| {
+            ui.set_min_width(220.0);
+            for l in OverlayLevel::ALL {
+                if ui.add(egui::Button::selectable(info.perf_level == l, l.label())).clicked() {
+                    self.act(ui, MenuAction::SetPerfLevel(l));
+                }
+            }
+            ui.separator();
+            ui.label(egui::RichText::new("P steps through these").weak().small());
+        });
+        ui.menu_button(format!("Controller overlay: {}", info.controller_level.label()), |ui| {
+            ui.set_min_width(220.0);
+            for l in OverlayLevel::ALL {
+                if ui.add(egui::Button::selectable(info.controller_level == l, l.label())).clicked() {
+                    self.act(ui, MenuAction::SetControllerLevel(l));
+                }
+            }
+            ui.separator();
+            ui.label(egui::RichText::new("Shown while the Switch 2 controller bridge runs").weak().small());
+        });
         let launch_label = match info.launch_mode {
             LaunchMode::Remember => "Remember last",
             LaunchMode::Fullscreen => "Fullscreen",

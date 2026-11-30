@@ -402,6 +402,38 @@ impl App {
         }
     }
 
+    /// Settings ▸ Performance overlay (older settings stored a perf_overlay on/off).
+    fn perf_level(&self) -> overlay::OverlayLevel {
+        match self.settings.get::<String>("perf_level").as_deref().and_then(overlay::OverlayLevel::parse) {
+            Some(l) => l,
+            None if self.settings.get::<bool>("perf_overlay").unwrap_or(false) => overlay::OverlayLevel::Full,
+            None => overlay::OverlayLevel::Off,
+        }
+    }
+
+    /// Settings ▸ Controller overlay (shown while the controller bridge runs).
+    fn controller_level(&self) -> overlay::OverlayLevel {
+        self.settings
+            .get::<String>("controller_overlay")
+            .as_deref()
+            .and_then(overlay::OverlayLevel::parse)
+            .unwrap_or(overlay::OverlayLevel::Text)
+    }
+
+    fn set_overlay_levels(&mut self, perf: Option<overlay::OverlayLevel>, controller: Option<overlay::OverlayLevel>) {
+        if let Some(l) = perf {
+            self.settings.set("perf_level", l.as_str());
+        }
+        if let Some(l) = controller {
+            self.settings.set("controller_overlay", l.as_str());
+        }
+        self.settings.save();
+        let visible = self.perf_level() != overlay::OverlayLevel::Off || self.controller_level() != overlay::OverlayLevel::Off;
+        if let Some(o) = self.overlay.as_mut() {
+            o.set_perf_visible(visible);
+        }
+    }
+
     /// Rolling numbers and series for the performance overlay (last ~5 s).
     fn perf_data(&self) -> overlay::PerfData {
         const WINDOW: usize = 300;
@@ -523,7 +555,19 @@ impl App {
             ));
         }
         let controller = self.controller.borrow_mut().get();
-        overlay::PerfData { latency, app, interval, nominal, rows, audio, sync_ms, controller }
+        overlay::PerfData {
+            latency,
+            app,
+            interval,
+            nominal,
+            rows,
+            audio,
+            sync_ms,
+            controller,
+            fps,
+            level: self.perf_level(),
+            controller_level: self.controller_level(),
+        }
     }
 
     /// Audio frames per cycle: command line, else Settings ▸ Audio buffer,
@@ -920,7 +964,10 @@ impl App {
             format_note: self.mailbox.format_note.lock().unwrap().clone(),
             volume: self.audio.as_ref().map(|a| (a.shared.volume(), a.shared.muted())),
             launch_mode: self.launch_mode(),
-            perf: self.settings.get::<bool>("perf_overlay").unwrap_or(false).then(|| self.perf_data()),
+            perf: (self.perf_level() != overlay::OverlayLevel::Off || self.controller_level() != overlay::OverlayLevel::Off)
+                .then(|| self.perf_data()),
+            perf_level: self.perf_level(),
+            controller_level: self.controller_level(),
             devices: self.device_menu(),
             menu_bar: self.menu_bar_shown(),
             hdr_setting: self.hdr_setting(),
@@ -1054,13 +1101,11 @@ impl App {
                 self.start_audio();
             }
             TogglePerf => {
-                let on = !self.settings.get::<bool>("perf_overlay").unwrap_or(false);
-                self.settings.set("perf_overlay", on);
-                self.settings.save();
-                if let Some(o) = self.overlay.as_mut() {
-                    o.set_perf_visible(on);
-                }
+                let next = self.perf_level().next();
+                self.set_overlay_levels(Some(next), None);
             }
+            SetPerfLevel(l) => self.set_overlay_levels(Some(l), None),
+            SetControllerLevel(l) => self.set_overlay_levels(None, Some(l)),
             SetLaunchMode(m) => {
                 self.settings.set("launch_mode", m.as_str());
                 self.settings.save();
@@ -1235,7 +1280,7 @@ impl App {
         }
         let r = render::Renderer::new(&self.instance, window.clone(), self.args.present, self.args.latency)?;
         self.overlay = Some(overlay::Overlay::new(&window, r.device(), render::UI_FORMAT));
-        if self.settings.get::<bool>("perf_overlay").unwrap_or(false) {
+        if self.perf_level() != overlay::OverlayLevel::Off || self.controller_level() != overlay::OverlayLevel::Off {
             self.overlay.as_mut().unwrap().set_perf_visible(true);
         }
         self.renderer = Some(r);

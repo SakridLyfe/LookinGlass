@@ -78,7 +78,7 @@ input profile (each menu says which profile).
 | **Sound** | **Mute** (M) · **Volume** slider · **Output device ▸** (system default · devices) |
 | **Source** | **Input profile ▸** (pick / add / remove per-device profiles) · **Video device ▸** · **Audio device ▸** (capture card's audio, automatic · other inputs · no audio) · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) |
 | **Record** | start/stop recording (Alt+F9) · instant replay on/off · save replay (Alt+F10) · open recordings folder. The title shows a red timer while recording. |
-| **Settings** | *Latency*†: **Prioritize low latency** / **Force A/V sync** · **Audio buffer ▸** (Standard 5.3 ms · Low 2.7 ms · Lowest 1.3 ms) · *Interface*: **Menu bar** (Alt) · **Performance overlay** (P) · **On launch ▸** (remember last · fullscreen on main display · windowed on main display) · **Print stats to log** (S) |
+| **Settings** | *Latency*†: **Prioritize low latency** / **Force A/V sync** · **Audio buffer ▸** (Standard 5.3 ms · Low 2.7 ms · Lowest 1.3 ms) · *Interface*: **Menu bar** (Alt) · **Performance overlay ▸** and **Controller overlay ▸** (Off · Compact · Text only · Graphs only · Full; P steps the performance one) · **On launch ▸** (remember last · fullscreen on main display · windowed on main display) · **Print stats to log** (S) |
 | *(right-click, bottom)* | **Quit** (Q) |
 
 - The menu bar takes its own rows above the picture, so content sizes stay
@@ -100,6 +100,13 @@ input profile (each menu says which profile).
     override the menu. If a saved video device has disappeared, LookinGlass
     falls back to `/dev/video0`.
 - **Performance overlay** (P). A top-left panel covering the last ~5 s.
+  Settings ▸ Performance overlay picks how much it shows, like Steam's
+  overlay levels: *Compact* (one line: fps, video latency, A/V offset),
+  *Text only*, *Graphs only* or *Full*; **P** steps through them. Each
+  graph line has its own colour, and the words naming it share that colour.
+  Settings ▸ Controller overlay does the same for a separate panel with the
+  Switch 2 controller bridge's stats (tools/switch2_pair_test.py), shown
+  while the bridge runs.
   - Numbers:
     - source format, display fps and mode (VRR / fixed refresh, paced)
     - capture → screen latency, p50/p99
