@@ -29,6 +29,7 @@ pub enum MenuAction {
     SetCardFormat(crate::capture::PixelFormat),
     SetVolume(f32),
     SetLaunchMode(LaunchMode),
+    CenterWindow,
     ToggleMute,
     RestartCapture,
     PrintStats,
@@ -318,6 +319,14 @@ impl Overlay {
                 });
                 if win.response.clicked() {
                     actions.push(MenuAction::WindowedRestore);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(!info.fullscreen, egui::Button::new("Center window      C"))
+                    .on_hover_text("Centre the picture on this display")
+                    .clicked()
+                {
+                    actions.push(MenuAction::CenterWindow);
                     ui.close();
                 }
                 ui.separator();

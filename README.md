@@ -68,6 +68,7 @@ Options (`--help`):
 |---|---|---|
 | **Fullscreen ▸** | fullscreen on the display the window is on | pick a display (name, resolution, refresh rate) |
 | **Windowed ▸** | back to the previous window size | pick a **content** size: 480p · SD, 720p · HD, 1080p · Full HD, 1440p · QHD, 2160p · 4K UHD |
+| **Center window** | centre the picture (video area, not the frame) on the display it's on; also **C** | |
 | **Recording ▸** | | start/stop recording, instant replay on/off, save replay, open folder (see [Recording](#recording-linux)) |
 | **Card format ▸** | | BGR3 · full colour (4:4:4) or YUYV · recordable (4:2:2) |
 | **Settings ▸** | | *When LookinGlass opens*: Remember last display, mode and size · Fullscreen on main display · Windowed on main display |
@@ -78,6 +79,12 @@ Options (`--help`):
 - Content sizes set the video area (not the window frame) to exactly that
   many pixels, using the source's aspect ratio. The entry matching the source
   is marked *(source, 1:1)*, and the current size is highlighted.
+- **Centred windows.** Whenever LookinGlass opens a window, leaves
+  fullscreen or changes the content size, it centres the window on its
+  display. Centring is content-first: the video area sits in the middle and
+  the title bar sticks out above it. A window too big for the display shrinks
+  to fit, keeping its aspect. On KDE this goes through the same one-shot
+  KWin script as display placement.
 - Moving between displays while already fullscreen works, but compositors
   ignore an output change on a fullscreen window. So LookinGlass leaves
   fullscreen and re-enters on the target (one ~2 ms blink).
@@ -97,7 +104,7 @@ Options (`--help`):
 - The menu is drawn with egui on the same GPU. It costs nothing while closed,
   and about 0.1 ms per frame while open.
 
-Keys: **F11**/**F** toggle fullscreen, **Esc** leave fullscreen, **Q** quit,
+Keys: **C** centre window, **F11**/**F** toggle fullscreen, **Esc** leave fullscreen, **Q** quit,
 **R** restart capture, **S** print stats so far.
 
 `LOOKINGLASS_BUFFERS=N` changes the V4L2 buffer count (default 4).

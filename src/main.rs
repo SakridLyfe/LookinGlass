@@ -51,7 +51,7 @@ lookinglass [options]
 right-click: menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
 audio: mouse wheel or Up/Down = volume, M = mute (volume bar: hover the bottom centre)
 recording (right-click > Recording): Alt+F9 start/stop recording, Alt+F10 save replay
-keys: F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
+keys: C centre window, F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
 
 struct Args {
     device: String,
@@ -185,6 +185,9 @@ struct App {
     settings: settings::Settings,
     /// Windowed start: move the window to this display once it's on screen.
     pending_place: Option<String>,
+    /// Centre the window (content-first) once it has left fullscreen or been
+    /// resized: (deadline ns, give-up ns).
+    pending_center: Option<(u64, u64)>,
     /// Pointer position in the window (physical px), None when outside.
     cursor_px: Option<(f64, f64)>,
     /// Volume bar shown briefly after a wheel/key volume change.
@@ -195,7 +198,8 @@ struct App {
     /// pointer input for testing the menu without a mouse.
     test_input: Vec<(f64, char, f32, f32)>,
     /// LOOKINGLASS_TEST_ACTIONS="secs action; ..." (start_recording,
-    /// stop_recording, start_replay, save_replay, stop_replay, yuyv, bgr3).
+    /// stop_recording, start_replay, save_replay, stop_replay, yuyv, bgr3,
+    /// windowed_720, windowed_restore, fullscreen, center).
     test_actions: Vec<(f64, String)>,
 }
 
@@ -270,12 +274,15 @@ impl App {
         }
     }
 
-    /// Leave fullscreen (if needed) and size the window to `size`.
+    /// Leave fullscreen (if needed), size the window to `size`, then centre
+    /// it (KWin would otherwise put it back where it first placed it).
     fn leave_fullscreen(&mut self, size: Option<PhysicalSize<u32>>) {
         let Some(w) = self.window() else { return };
         if w.fullscreen().is_some() {
             w.set_fullscreen(None);
         }
+        let now = now_ns();
+        self.pending_center = Some((now + 150_000_000, now + 2_000_000_000));
         if let Some(sz) = size {
             self.pending_size = Some(sz);
             self.request_size(sz);
@@ -297,6 +304,23 @@ impl App {
             if r.window.fullscreen().is_none() {
                 self.windowed_size = Some(now);
             }
+        }
+    }
+
+    /// Centre the window on its display, video area first.
+    fn center_window(&mut self) {
+        let Some(w) = self.window() else { return };
+        if w.fullscreen().is_some() {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        place::center(None);
+        #[cfg(not(target_os = "linux"))]
+        if let (Some(m), Ok(inner), Ok(outer)) = (w.current_monitor(), w.inner_position(), w.outer_position()) {
+            let (mp, ms, is) = (m.position(), m.size(), w.inner_size());
+            let x = mp.x + (ms.width as i32 - is.width as i32) / 2 - (inner.x - outer.x);
+            let y = (mp.y + (ms.height as i32 - is.height as i32) / 2 - (inner.y - outer.y)).max(mp.y);
+            w.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
         }
     }
 
@@ -372,6 +396,7 @@ impl App {
                 }
             }
             SetVolume(v) => self.set_volume(v),
+            CenterWindow => self.center_window(),
             SetLaunchMode(m) => {
                 self.settings.set("launch_mode", m.as_str());
                 self.settings.save();
@@ -849,6 +874,7 @@ impl ApplicationHandler<UserEvent> for App {
                     Key::Named(NamedKey::Escape) if fs => self.set_fullscreen(el, false),
                     Key::Character("q") => el.exit(),
                     Key::Character("m") => self.apply(el, overlay::MenuAction::ToggleMute),
+                    Key::Character("c") => self.center_window(),
                     Key::Named(NamedKey::ArrowUp) => self.nudge_volume(0.05),
                     Key::Named(NamedKey::ArrowDown) => self.nudge_volume(-0.05),
                     Key::Character("r") => {
@@ -926,7 +952,20 @@ impl ApplicationHandler<UserEvent> for App {
         // Windowed start on a chosen display: move it once it's on screen.
         if self.last_present_ns > 0 && now.saturating_sub(self.start_ns) > 300_000_000 {
             if let Some(out) = self.pending_place.take() {
-                place::move_to_output(&out);
+                place::center(Some(&out));
+            }
+        }
+        if let Some((at, give_up)) = self.pending_center {
+            if now >= at {
+                let fs = self.window().is_some_and(|w| w.fullscreen().is_some());
+                if !fs {
+                    self.pending_center = None;
+                    self.center_window();
+                } else if now >= give_up {
+                    self.pending_center = None;
+                } else {
+                    self.pending_center = Some((now + 100_000_000, give_up));
+                }
             }
         }
         if self.pending_fullscreen.as_ref().is_some_and(|p| now >= p.1) {
@@ -944,6 +983,10 @@ impl ApplicationHandler<UserEvent> for App {
                     "save_replay" => SaveReplay,
                     "stop_replay" => StopReplay,
                     "yuyv" => SetCardFormat(capture::PixelFormat::Yuyv),
+                    "windowed_720" => WindowedContent(1280, 720),
+                    "windowed_restore" => WindowedRestore,
+                    "fullscreen" => FullscreenCurrent,
+                    "center" => CenterWindow,
                     "bgr3" => SetCardFormat(capture::PixelFormat::Bgr24),
                     other => {
                         log::warn!("unknown test action {other}");
@@ -1143,6 +1186,7 @@ fn main() -> Result<()> {
         settings_dirty_ns: None,
         cursor_px: None,
         pending_place: None,
+        pending_center: None,
         bar_flash_until_ns: 0,
         test_input: std::env::var("LOOKINGLASS_TEST_INPUT")
             .unwrap_or_default()
