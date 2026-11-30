@@ -74,7 +74,7 @@ struct Args {
     record_audio: Option<String>,
     no_audio: bool,
     audio_input: Option<String>,
-    /// From the command line (overrides Audio ▸ Audio buffer).
+    /// From the command line (overrides Settings ▸ Audio buffer).
     audio_quantum: Option<u32>,
 }
 
@@ -522,7 +522,7 @@ impl App {
         overlay::PerfData { latency, app, interval, nominal, rows, audio, sync_ms }
     }
 
-    /// Audio frames per cycle: command line, else Audio ▸ Audio buffer,
+    /// Audio frames per cycle: command line, else Settings ▸ Audio buffer,
     /// else 128 (2.7 ms; 0 underruns in 2×60 s, 1 in 90 s here).
     fn audio_quantum(&self) -> u32 {
         self.args.audio_quantum.or_else(|| self.pget("audio_quantum")).unwrap_or(128)
@@ -1153,8 +1153,8 @@ impl App {
             use winit::platform::wayland::WindowAttributesExtWayland;
             attrs = attrs.with_name("lookinglass", "lookinglass");
         }
-        // Where to open. Command-line flags win; otherwise Settings ▸ When
-        // LookinGlass opens. A windowed start on a given display is moved
+        // Where to open. Command-line flags win; otherwise Settings ▸ On
+        // launch. A windowed start on a given display is moved
         // there once mapped (Wayland: via KWin, see place.rs; elsewhere the
         // window is positioned at creation).
         let source_size = PhysicalSize::new(fmt.width, fmt.height);

@@ -51,7 +51,7 @@ if [[ "${1:-}" == "--args" ]]; then
     printf '%s\n' "${2-}" > "$ARGS_FILE"
 fi
 # No arguments by default: the app decides where to open from its own
-# Settings ▸ When LookinGlass opens. Command-line flags override that.
+# Settings ▸ On launch. Command-line flags override that.
 ARGS=""
 [[ -f "$ARGS_FILE" ]] && ARGS="$(<"$ARGS_FILE")"
 
@@ -66,4 +66,4 @@ command -v desktop-file-validate >/dev/null && desktop-file-validate "$APPS/look
 refresh
 
 echo "Installed LookinGlass -> $BIN_DIR/lookinglass"
-echo "Menu entry runs: lookinglass ${ARGS:-(no flags: uses Settings > When LookinGlass opens)}"
+echo "Menu entry runs: lookinglass ${ARGS:-(no flags: uses Settings > On launch)}"

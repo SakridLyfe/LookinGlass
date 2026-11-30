@@ -41,7 +41,7 @@ pub enum MenuAction {
     RemoveProfile,
     /// true = force A/V sync, false = prioritize low latency.
     SetAvSync(bool),
-    /// Audio frames per cycle (Audio ▸ Audio buffer).
+    /// Audio frames per cycle (Settings ▸ Audio buffer).
     SetAudioQuantum(u32),
     CenterWindow,
     TogglePerf,
@@ -151,7 +151,7 @@ pub struct MenuInfo {
     pub devices: DeviceMenu,
     /// Draw the menu bar (enabled and windowed).
     pub menu_bar: bool,
-    /// The menu-bar setting itself (for the View ▸ Menu bar tick).
+    /// The menu-bar setting itself (for the Settings ▸ Menu bar tick).
     pub menu_bar_setting: bool,
     pub hdr_setting: bool,
     pub hdr_active: bool,
@@ -382,11 +382,8 @@ impl Overlay {
                 child.painter().rect_filled(bar, 0.0, child.visuals().panel_fill);
                 egui::MenuBar::new().ui(&mut child, |ui| {
                     ui.add_space(4.0);
-                    ui.menu_button("View", |ui| menus.view(ui));
-                    ui.menu_button("Audio", |ui| menus.audio(ui));
-                    ui.menu_button("Capture", |ui| menus.capture(ui));
-                    ui.menu_button(menus.record_title(), |ui| menus.record(ui));
-                    ui.menu_button("Settings", |ui| menus.settings(ui));
+                    ui.menu_button("Window", |ui| menus.window(ui));
+                    menus.groups(ui);
                 });
             }
             bg.context_menu(|ui| {
@@ -395,11 +392,7 @@ impl Overlay {
                 // the menu bar.
                 menus.window_modes(ui);
                 ui.separator();
-                ui.menu_button("View", |ui| menus.view_extras(ui));
-                ui.menu_button("Audio", |ui| menus.audio(ui));
-                ui.menu_button("Capture", |ui| menus.capture(ui));
-                ui.menu_button(menus.record_title(), |ui| menus.record(ui));
-                ui.menu_button("Settings", |ui| menus.settings(ui));
+                menus.groups(ui);
                 ui.separator();
                 menus.quit(ui);
             });
@@ -694,87 +687,97 @@ impl Menus<'_> {
         }
     }
 
-    /// Performance overlay, menu bar.
-    fn view_extras(&mut self, ui: &mut egui::Ui) {
-        ui.set_min_width(240.0);
-        ui.menu_button("Scaling", |ui| {
-            use crate::render::Upscaler::*;
-            ui.set_min_width(300.0);
-            for (u, label, tip) in [
-                (Smooth, "Smooth (bilinear)", "Soft, no sharpening."),
-                (Fsr, "Sharp: FSR 1", "AMD FidelityFX Super Resolution 1: edge-aware upscaling plus sharpening. Used when the picture is enlarged (e.g. 1440p on a 4K display); ~0.2 ms."),
-                (Pixel, "Pixel (nearest neighbour)", "Crisp square pixels for retro / pixel-art sources."),
-            ] {
-                if ui.add(egui::Button::selectable(self.info.upscaler == u, label)).on_hover_text(tip).clicked() {
-                    self.act(ui, MenuAction::SetUpscaler(u));
+    /// The menu groups shared by the menu bar and the context menu.
+    fn groups(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Picture", |ui| self.picture(ui));
+        ui.menu_button("Sound", |ui| self.sound(ui));
+        ui.menu_button("Source", |ui| self.source(ui));
+        ui.menu_button(self.record_title(), |ui| self.record(ui));
+        ui.menu_button("Settings", |ui| self.settings(ui));
+    }
+
+    /// Note under settings that are stored per input profile.
+    fn per_profile(&self, ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new(format!("Saved for input profile \"{}\"", self.info.profile)).weak().small());
+    }
+
+    /// Scaling and HDR: how the picture is drawn.
+    fn picture(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(300.0);
+        ui.label(egui::RichText::new("Scaling").weak());
+        use crate::render::Upscaler::*;
+        for (u, label, tip) in [
+            (Smooth, "Smooth (bilinear)", "Soft, no sharpening."),
+            (Fsr, "Sharp: FSR 1", "AMD FidelityFX Super Resolution 1: edge-aware upscaling plus sharpening. Used when the picture is enlarged (e.g. 1440p on a 4K display); ~0.2 ms."),
+            (Pixel, "Pixel (nearest neighbour)", "Crisp square pixels for retro / pixel-art sources."),
+        ] {
+            if ui.add(egui::Button::selectable(self.info.upscaler == u, label)).on_hover_text(tip).clicked() {
+                self.act(ui, MenuAction::SetUpscaler(u));
+            }
+        }
+        ui.separator();
+        let cur = if self.info.upscaler == Shader { self.info.shader_preset.clone() } else { None };
+        let title = match &cur {
+            Some(p) => format!("Shader: {}", p.rsplit('/').next().unwrap_or(p).trim_end_matches(".slangp")),
+            None => "Shader preset".to_string(),
+        };
+        ui.menu_button(title, |ui| {
+            ui.set_min_width(360.0);
+            if self.info.shader_index.is_empty() {
+                ui.label(egui::RichText::new("No shaders installed. Run: ./install.sh --with-shaders").weak());
+                return;
+            }
+            ui.label(egui::RichText::new("Upscalers").weak());
+            for (label, rel) in CURATED_UPSCALE {
+                if ui.add(egui::Button::selectable(cur.as_deref() == Some(rel), *label)).clicked() {
+                    self.act(ui, MenuAction::SetShader(rel.to_string()));
                 }
             }
             ui.separator();
-            let cur = if self.info.upscaler == Shader { self.info.shader_preset.clone() } else { None };
-            let title = match &cur {
-                Some(p) => format!("Shader: {}", p.rsplit('/').next().unwrap_or(p).trim_end_matches(".slangp")),
-                None => "Shader preset".to_string(),
-            };
-            ui.menu_button(title, |ui| {
-                ui.set_min_width(360.0);
-                if self.info.shader_index.is_empty() {
-                    ui.label(egui::RichText::new("No shaders installed. Run: ./install.sh --with-shaders").weak());
-                    return;
+            ui.label(egui::RichText::new("Retro looks").weak());
+            for (label, rel) in CURATED_RETRO {
+                if ui.add(egui::Button::selectable(cur.as_deref() == Some(rel), *label)).clicked() {
+                    self.act(ui, MenuAction::SetShader(rel.to_string()));
                 }
-                ui.label(egui::RichText::new("Upscalers").weak());
-                for (label, rel) in CURATED_UPSCALE {
-                    if ui.add(egui::Button::selectable(cur.as_deref() == Some(rel), *label)).clicked() {
-                        self.act(ui, MenuAction::SetShader(rel.to_string()));
-                    }
-                }
-                ui.separator();
-                ui.label(egui::RichText::new("Retro looks").weak());
-                for (label, rel) in CURATED_RETRO {
-                    if ui.add(egui::Button::selectable(cur.as_deref() == Some(rel), *label)).clicked() {
-                        self.act(ui, MenuAction::SetShader(rel.to_string()));
-                    }
-                }
-                ui.separator();
-                ui.menu_button(format!("Browse all ({} presets)", self.info.shader_index.iter().map(|c| c.1.len()).sum::<usize>()), |ui| {
-                    let index = self.info.shader_index.clone();
-                    for (cat, presets) in index.iter() {
-                        ui.menu_button(format!("{cat}  ({})", presets.len()), |ui| {
-                            ui.set_min_width(420.0);
-                            egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
-                                for rel in presets {
-                                    let short = rel.strip_prefix(&format!("{cat}/")).unwrap_or(rel).trim_end_matches(".slangp");
-                                    if ui.add(egui::Button::selectable(cur.as_deref() == Some(rel), short)).clicked() {
-                                        self.act(ui, MenuAction::SetShader(rel.clone()));
-                                    }
+            }
+            ui.separator();
+            ui.menu_button(format!("Browse all ({} presets)", self.info.shader_index.iter().map(|c| c.1.len()).sum::<usize>()), |ui| {
+                let index = self.info.shader_index.clone();
+                for (cat, presets) in index.iter() {
+                    ui.menu_button(format!("{cat}  ({})", presets.len()), |ui| {
+                        ui.set_min_width(420.0);
+                        egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                            for rel in presets {
+                                let short = rel.strip_prefix(&format!("{cat}/")).unwrap_or(rel).trim_end_matches(".slangp");
+                                if ui.add(egui::Button::selectable(cur.as_deref() == Some(rel), short)).clicked() {
+                                    self.act(ui, MenuAction::SetShader(rel.clone()));
                                 }
-                            });
+                            }
                         });
-                    }
-                });
-                if let Some(e) = &self.info.shader_error {
-                    ui.separator();
-                    ui.label(egui::RichText::new(format!("Failed to load: {e}")).weak().small());
-                }
-                if self.info.hdr_active {
-                    ui.label(egui::RichText::new("Shaders are made for SDR: with HDR output on, colours may look off.").weak().small());
+                    });
                 }
             });
-            if self.info.upscaler == Fsr {
+            if let Some(e) = &self.info.shader_error {
                 ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("Sharpness");
-                    // 0 stops = 100 %, 2 stops = 0 %.
-                    let mut pct = (1.0 - self.info.sharpness / 2.0) * 100.0;
-                    if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).show_value(false)).changed() {
-                        self.actions.push(MenuAction::SetSharpness((1.0 - pct / 100.0) * 2.0));
-                    }
-                    ui.label(egui::RichText::new(format!("{pct:>3.0}%")).monospace());
-                });
+                ui.label(egui::RichText::new(format!("Failed to load: {e}")).weak().small());
+            }
+            if self.info.hdr_active {
+                ui.label(egui::RichText::new("Shaders are made for SDR: with HDR output on, colours may look off.").weak().small());
             }
         });
-        if ui.add(egui::Button::selectable(self.info.perf.is_some(), "Performance overlay      P")).clicked() {
-            self.act(ui, MenuAction::TogglePerf);
+        if self.info.upscaler == Fsr {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Sharpness");
+                // 0 stops = 100 %, 2 stops = 0 %.
+                let mut pct = (1.0 - self.info.sharpness / 2.0) * 100.0;
+                if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).show_value(false)).changed() {
+                    self.actions.push(MenuAction::SetSharpness((1.0 - pct / 100.0) * 2.0));
+                }
+                ui.label(egui::RichText::new(format!("{pct:>3.0}%")).monospace());
+            });
         }
+        ui.separator();
         let hdr_label = if self.info.hdr_active { "HDR output  (active)" } else { "HDR output" };
         if ui
             .add(egui::Button::selectable(self.info.hdr_setting, hdr_label))
@@ -786,24 +789,17 @@ impl Menus<'_> {
         if let Some(n) = &self.info.hdr_note {
             ui.label(egui::RichText::new(n).weak().small());
         }
-        if ui
-            .add(egui::Button::selectable(self.info.menu_bar_setting, "Menu bar"))
-            .on_hover_text("Show this menu as a bar at the top of the window (windowed mode)")
-            .clicked()
-        {
-            self.act(ui, MenuAction::ToggleMenuBar);
-        }
+        ui.separator();
+        self.per_profile(ui);
     }
 
-    /// Menu bar's View: window modes plus the extras.
-    fn view(&mut self, ui: &mut egui::Ui) {
+    /// Menu bar's Window menu: the same window commands as the context menu.
+    fn window(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(240.0);
         self.window_modes(ui);
-        ui.separator();
-        self.view_extras(ui);
     }
 
-    fn audio(&mut self, ui: &mut egui::Ui) {
+    fn sound(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(260.0);
         let d = &self.info.devices;
         match self.info.volume {
@@ -825,49 +821,7 @@ impl Menus<'_> {
             }
         }
         ui.separator();
-        if ui
-            .add(egui::Button::selectable(!self.info.av_sync, "Prioritize low latency"))
-            .on_hover_text("Show each frame the moment it arrives. Audio trails the picture by the audio path's delay.")
-            .clicked()
-        {
-            self.act(ui, MenuAction::SetAvSync(false));
-        }
-        if ui
-            .add(egui::Button::selectable(self.info.av_sync, "Force A/V sync"))
-            .on_hover_text("Hold each frame so it reaches the screen together with its audio. Adds the audio path's delay to the picture.")
-            .clicked()
-        {
-            self.act(ui, MenuAction::SetAvSync(true));
-        }
-        ui.separator();
-        ui.label(egui::RichText::new("Audio buffer").weak());
-        for (q, label, tip) in [
-            (256, "Standard  (5.3 ms)", "Most robust against crackles."),
-            (128, "Low  (2.7 ms)", "About 13 ms less audio delay than Standard. Default."),
-            (64, "Lowest  (1.3 ms, may crackle)", "Another ~7 ms less, but expect occasional crackles."),
-        ] {
-            if ui.add(egui::Button::selectable(self.info.audio_quantum == q, label)).on_hover_text(tip).clicked() {
-                self.act(ui, MenuAction::SetAudioQuantum(q));
-            }
-        }
-        ui.separator();
-        ui.menu_button("Input", |ui| {
-            ui.set_min_width(300.0);
-            let auto = format!("Capture card's audio (auto: {})", if d.card_name.is_empty() { "?" } else { &d.card_name });
-            if ui.add(egui::Button::selectable(d.audio_in_choice.is_none(), auto)).clicked() {
-                self.act(ui, MenuAction::SetAudioInput(None));
-            }
-            for (id, name) in &d.audio_in {
-                if ui.add(egui::Button::selectable(d.audio_in_choice.as_deref() == Some(id), name)).clicked() {
-                    self.act(ui, MenuAction::SetAudioInput(Some(id.clone())));
-                }
-            }
-            ui.separator();
-            if ui.add(egui::Button::selectable(d.audio_in_choice.as_deref() == Some("off"), "No audio")).clicked() {
-                self.act(ui, MenuAction::AudioOff);
-            }
-        });
-        ui.menu_button("Output", |ui| {
+        ui.menu_button("Output device", |ui| {
             ui.set_min_width(300.0);
             if ui.add(egui::Button::selectable(d.audio_out_choice.is_none(), "System default")).clicked() {
                 self.act(ui, MenuAction::SetAudioOutput(None));
@@ -884,13 +838,13 @@ impl Menus<'_> {
         }
     }
 
-    fn capture(&mut self, ui: &mut egui::Ui) {
+    fn source(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(240.0);
         let info = self.info;
         let d = &info.devices;
         ui.menu_button(format!("Input profile: {}", info.profile), |ui| {
             ui.set_min_width(280.0);
-            ui.label(egui::RichText::new("Settings that follow the profile: scaling, HDR output, A/V mode, audio buffer").weak().small());
+            ui.label(egui::RichText::new("Follow the profile: Picture scaling, HDR output, latency mode, audio buffer").weak().small());
             for p in &info.profiles {
                 if ui.add(egui::Button::selectable(*p == info.profile, p)).clicked() && *p != info.profile {
                     self.act(ui, MenuAction::SelectProfile(p.clone()));
@@ -914,7 +868,7 @@ impl Menus<'_> {
             }
         });
         ui.separator();
-        ui.menu_button("Video input", |ui| {
+        ui.menu_button("Video device", |ui| {
             ui.set_min_width(300.0);
             if d.video.is_empty() {
                 ui.label(egui::RichText::new("No capture devices found").weak());
@@ -924,6 +878,22 @@ impl Menus<'_> {
                 if ui.add(egui::Button::selectable(sel, format!("{name}  ({path})"))).clicked() && !sel {
                     self.act(ui, MenuAction::SetVideoDevice(path.clone()));
                 }
+            }
+        });
+        ui.menu_button("Audio device", |ui| {
+            ui.set_min_width(300.0);
+            let auto = format!("Capture card's audio (auto: {})", if d.card_name.is_empty() { "?" } else { &d.card_name });
+            if ui.add(egui::Button::selectable(d.audio_in_choice.is_none(), auto)).clicked() {
+                self.act(ui, MenuAction::SetAudioInput(None));
+            }
+            for (id, name) in &d.audio_in {
+                if ui.add(egui::Button::selectable(d.audio_in_choice.as_deref() == Some(id), name)).clicked() {
+                    self.act(ui, MenuAction::SetAudioInput(Some(id.clone())));
+                }
+            }
+            ui.separator();
+            if ui.add(egui::Button::selectable(d.audio_in_choice.as_deref() == Some("off"), "No audio")).clicked() {
+                self.act(ui, MenuAction::AudioOff);
             }
         });
         ui.menu_button("Card format", |ui| {
@@ -941,9 +911,6 @@ impl Menus<'_> {
         ui.separator();
         if ui.button("Restart capture      R").clicked() {
             self.act(ui, MenuAction::RestartCapture);
-        }
-        if ui.button("Print stats to log      S").clicked() {
-            self.act(ui, MenuAction::PrintStats);
         }
     }
 
@@ -998,16 +965,67 @@ impl Menus<'_> {
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(280.0);
         let info = self.info;
-        ui.label(egui::RichText::new("When LookinGlass opens").weak());
-        let main = info.main_display.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
-        for (mode, label) in [
-            (LaunchMode::Remember, "Remember last display, mode and size".to_string()),
-            (LaunchMode::Fullscreen, format!("Fullscreen on main display{main}")),
-            (LaunchMode::Windowed, format!("Windowed on main display{main}")),
-        ] {
-            if ui.add(egui::Button::selectable(info.launch_mode == mode, label)).clicked() {
-                self.act(ui, MenuAction::SetLaunchMode(mode));
+        ui.label(egui::RichText::new("Latency").weak());
+        if ui
+            .add(egui::Button::selectable(!self.info.av_sync, "Prioritize low latency"))
+            .on_hover_text("Show each frame the moment it arrives. Audio trails the picture by the audio path's delay.")
+            .clicked()
+        {
+            self.act(ui, MenuAction::SetAvSync(false));
+        }
+        if ui
+            .add(egui::Button::selectable(self.info.av_sync, "Force A/V sync"))
+            .on_hover_text("Hold each frame so it reaches the screen together with its audio. Adds the audio path's delay to the picture.")
+            .clicked()
+        {
+            self.act(ui, MenuAction::SetAvSync(true));
+        }
+        ui.menu_button(format!("Audio buffer: {}", match info.audio_quantum { 256 => "Standard", 64 => "Lowest", _ => "Low" }), |ui| {
+            ui.set_min_width(260.0);
+            for (q, label, tip) in [
+                (256, "Standard  (5.3 ms)", "Most robust against crackles."),
+                (128, "Low  (2.7 ms)", "About 13 ms less audio delay than Standard. Default."),
+                (64, "Lowest  (1.3 ms, may crackle)", "Another ~7 ms less, but expect occasional crackles."),
+            ] {
+                if ui.add(egui::Button::selectable(self.info.audio_quantum == q, label)).on_hover_text(tip).clicked() {
+                    self.act(ui, MenuAction::SetAudioQuantum(q));
+                }
             }
+        });
+        self.per_profile(ui);
+        ui.separator();
+        ui.label(egui::RichText::new("Interface").weak());
+        if ui
+            .add(egui::Button::selectable(info.menu_bar_setting, "Menu bar      Alt"))
+            .on_hover_text("Show the menus as a bar at the top of the window (windowed mode)")
+            .clicked()
+        {
+            self.act(ui, MenuAction::ToggleMenuBar);
+        }
+        if ui.add(egui::Button::selectable(info.perf.is_some(), "Performance overlay      P")).clicked() {
+            self.act(ui, MenuAction::TogglePerf);
+        }
+        let launch_label = match info.launch_mode {
+            LaunchMode::Remember => "Remember last",
+            LaunchMode::Fullscreen => "Fullscreen",
+            LaunchMode::Windowed => "Windowed",
+        };
+        ui.menu_button(format!("On launch: {launch_label}"), |ui| {
+            ui.set_min_width(280.0);
+            let main = info.main_display.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
+            for (mode, label) in [
+                (LaunchMode::Remember, "Remember last display, mode and size".to_string()),
+                (LaunchMode::Fullscreen, format!("Fullscreen on main display{main}")),
+                (LaunchMode::Windowed, format!("Windowed on main display{main}")),
+            ] {
+                if ui.add(egui::Button::selectable(info.launch_mode == mode, label)).clicked() {
+                    self.act(ui, MenuAction::SetLaunchMode(mode));
+                }
+            }
+        });
+        ui.separator();
+        if ui.button("Print stats to log      S").clicked() {
+            self.act(ui, MenuAction::PrintStats);
         }
     }
 

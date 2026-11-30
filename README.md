@@ -65,18 +65,20 @@ Options (`--help`):
 ### Menus
 
 Right-click the picture for the menu. The same groups are available as a
-**menu bar** across the top of the window: turn it on with **View ▸ Menu
+**menu bar** across the top of the window: turn it on with **Settings ▸ Menu
 bar** or by tapping **Alt**. It's remembered between launches, and hidden in
-fullscreen.
+fullscreen. Groups are arranged by what you're adjusting: everyday controls
+first, set-once preferences under Settings. Items marked † are saved per
+input profile (each menu says which profile).
 
 | group | contents |
 |---|---|
-| *(right-click, top)* | **Fullscreen ▸** (click: this display · hover: pick a display) · **Windowed ▸** (click: previous size · hover: 480p · SD … 2160p · 4K UHD content sizes) · **Center window** (C) |
-| **View** | the three window commands above (menu bar) · **Scaling ▸** (Smooth · Sharp: FSR 1 + sharpness · Pixel) · **Performance overlay** (P) · **HDR output** · **Menu bar** (Alt) |
-| **Audio** | **Mute** (M) · **Volume** slider · **Prioritize low latency** / **Force A/V sync** · **Audio buffer** (Standard 5.3 ms · Low 2.7 ms · Lowest 1.3 ms) · **Input ▸** (capture card's audio, automatic · other inputs · no audio) · **Output ▸** (system default · devices) |
-| **Capture** | **Input profile ▸** (pick / add / remove per-device profiles) · **Video input ▸** · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) · **Print stats to log** (S) |
+| *(right-click, top)* / **Window** (menu bar) | **Fullscreen ▸** (click: this display · hover: pick a display) · **Windowed ▸** (click: previous size · hover: 480p · SD … 2160p · 4K UHD content sizes) · **Center window** (C) |
+| **Picture** | *Scaling*†: Smooth · Sharp: FSR 1 (+ sharpness slider) · Pixel · **Shader preset ▸** · **HDR output**† |
+| **Sound** | **Mute** (M) · **Volume** slider · **Output device ▸** (system default · devices) |
+| **Source** | **Input profile ▸** (pick / add / remove per-device profiles) · **Video device ▸** · **Audio device ▸** (capture card's audio, automatic · other inputs · no audio) · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) |
 | **Record** | start/stop recording (Alt+F9) · instant replay on/off · save replay (Alt+F10) · open recordings folder. The title shows a red timer while recording. |
-| **Settings** | *When LookinGlass opens*: remember last display, mode and size · fullscreen on main display · windowed on main display |
+| **Settings** | *Latency*†: **Prioritize low latency** / **Force A/V sync** · **Audio buffer ▸** (Standard 5.3 ms · Low 2.7 ms · Lowest 1.3 ms) · *Interface*: **Menu bar** (Alt) · **Performance overlay** (P) · **On launch ▸** (remember last · fullscreen on main display · windowed on main display) · **Print stats to log** (S) |
 | *(right-click, bottom)* | **Quit** (Q) |
 
 - The menu bar takes its own rows above the picture, so content sizes stay
@@ -86,11 +88,11 @@ fullscreen.
 - Content sizes set the video area (not the window frame) to exactly that
   many pixels, using the source's aspect ratio. The entry matching the source
   is marked *(source, 1:1)*, and the current size is highlighted.
-- **Devices** (right-click ▸ Devices). Choices apply immediately and are
+- **Devices** (Source ▸ Video device / Audio device, Sound ▸ Output device). Choices apply immediately and are
   remembered: `video_device`, `audio_input` (`auto` | `off` | device id) and
   `audio_output` (`default` | device id) in `settings.conf`.
   - Switching the video device restarts capture (and recording, if it was
-    running) on the new device. Card audio follows it if *Audio input* is
+    running) on the new device. Card audio follows it if *Audio device* is
     automatic.
   - Lists refresh in the background each time you right-click. Outputs'
     monitor sources and other apps' streams are left out.
@@ -142,7 +144,7 @@ fullscreen.
   ignore an output change on a fullscreen window. So LookinGlass leaves
   fullscreen and re-enters on the target (one ~2 ms blink).
 - Double-clicking the video toggles fullscreen.
-- **When LookinGlass opens** (Settings ▸). Default: fullscreen on main display.
+- **On launch** (Settings ▸). Default: fullscreen on main display.
   - The *main display* is KDE's primary output (priority 1 in Display
     Settings; `kscreen-doctor -o`), or the OS primary display elsewhere.
   - *Remember* restores the display, fullscreen or windowed, and the window
@@ -367,7 +369,7 @@ window closes.
 
 ## Scaling
 
-**View ▸ Scaling** (per input profile):
+**Picture ▸ Scaling** (per input profile):
 
 | mode | what | when |
 |---|---|---|
@@ -386,7 +388,7 @@ window closes.
 ### Shaders (RetroArch slang presets)
 
 Fetch the libretro `slang-shaders` collection (~2,600 presets, ~130 MB,
-mostly GPL; kept outside this repo) and pick one under **View ▸ Scaling ▸
+mostly GPL; kept outside this repo) and pick one under **Picture ▸
 Shader preset** (quick list, or *Browse all* by category):
 
 ```sh
@@ -416,7 +418,7 @@ and are cached.
 ## Input profiles
 
 Several devices behind an HDMI switch can each have their own settings:
-**Capture ▸ Input profile**. Pick one, or type a name (e.g. "PS5") and press
+**Source ▸ Input profile**. Pick one, or type a name (e.g. "PS5") and press
 Add.
 - **Per profile:** scaling and sharpness, HDR output, A/V mode, audio
   buffer.
@@ -430,7 +432,7 @@ Add.
 
 ## HDR from the console
 
-With **View ▸ HDR output** on (default, remembered), an HDR10 console signal
+With **Picture ▸ HDR output** on (default, remembered), an HDR10 console signal
 is shown as **real HDR**:
 
 1. While LookinGlass runs, it switches the sc0710 driver to **HDR10
@@ -461,7 +463,7 @@ sudo install -m644 packaging/99-lookinglass-hdr.rules /etc/udev/rules.d/
 sudo sh -c 'chgrp wheel /sys/module/sc0710/parameters/{hw,sw}_tonemap && chmod g+w /sys/module/sc0710/parameters/{hw,sw}_tonemap'
 ```
 
-Without it, View ▸ HDR output explains what's missing and LookinGlass stays
+Without it, Picture ▸ HDR output explains what's missing and LookinGlass stays
 in SDR.
 
 **Limits.**
