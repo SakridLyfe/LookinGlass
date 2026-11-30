@@ -11,6 +11,7 @@ mod overlay;
 #[cfg(target_os = "linux")]
 mod record;
 mod pacing;
+mod place;
 mod render;
 mod settings;
 mod stats;
@@ -182,6 +183,8 @@ struct App {
     audio: Option<audio::Audio>,
     audio_note: Option<String>,
     settings: settings::Settings,
+    /// Windowed start: move the window to this display once it's on screen.
+    pending_place: Option<String>,
     /// Pointer position in the window (physical px), None when outside.
     cursor_px: Option<(f64, f64)>,
     /// Volume bar shown briefly after a wheel/key volume change.
@@ -205,6 +208,28 @@ impl App {
             log::warn!("monitor {name} not found (have {names:?})");
         }
         m
+    }
+
+    fn launch_mode(&self) -> overlay::LaunchMode {
+        self.settings
+            .get::<String>("launch_mode")
+            .and_then(|m| overlay::LaunchMode::parse(&m))
+            .unwrap_or(overlay::LaunchMode::Fullscreen)
+    }
+
+    fn monitor_named(el: &ActiveEventLoop, name: &str) -> Option<winit::monitor::MonitorHandle> {
+        el.available_monitors().find(|m| m.name().as_deref() == Some(name))
+    }
+
+    /// The main display: KDE's priority-1 output on Linux (Wayland has no
+    /// "primary" for clients), winit's primary monitor elsewhere.
+    fn main_monitor(el: &ActiveEventLoop) -> Option<winit::monitor::MonitorHandle> {
+        if let Some(name) = main_display_name() {
+            if let Some(m) = Self::monitor_named(el, &name) {
+                return Some(m);
+            }
+        }
+        el.primary_monitor().or_else(|| el.available_monitors().next())
     }
 
     fn set_fullscreen(&mut self, el: &ActiveEventLoop, on: bool) {
@@ -301,6 +326,8 @@ impl App {
             rec_pending: self.pending_rec.is_some(),
             format_note: self.mailbox.format_note.lock().unwrap().clone(),
             volume: self.audio.as_ref().map(|a| (a.shared.volume(), a.shared.muted())),
+            launch_mode: self.launch_mode(),
+            main_display: main_display_name(),
             audio_note: self.audio_note.clone(),
         };
         let Some(o) = self.overlay.as_mut() else { return };
@@ -345,6 +372,10 @@ impl App {
                 }
             }
             SetVolume(v) => self.set_volume(v),
+            SetLaunchMode(m) => {
+                self.settings.set("launch_mode", m.as_str());
+                self.settings.save();
+            }
             ToggleMute => {
                 if let Some(a) = &self.audio {
                     let m = !a.shared.muted();
@@ -437,11 +468,53 @@ impl App {
             use winit::platform::wayland::WindowAttributesExtWayland;
             attrs = attrs.with_name("lookinglass", "lookinglass");
         }
-        if self.args.fullscreen {
-            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(self.monitor(el))));
+        // Where to open. Command-line flags win; otherwise Settings ▸ When
+        // LookinGlass opens. A windowed start on a given display is moved
+        // there once mapped (Wayland: via KWin, see place.rs; elsewhere the
+        // window is positioned at creation).
+        let source_size = PhysicalSize::new(fmt.width, fmt.height);
+        let last_size = match (self.settings.get::<u32>("last_window_w"), self.settings.get::<u32>("last_window_h")) {
+            (Some(w), Some(h)) if w >= 160 && h >= 90 => Some(PhysicalSize::new(w, h)),
+            _ => None,
+        };
+        let (fullscreen, monitor, size) = if self.args.fullscreen || self.args.monitor.is_some() {
+            (self.args.fullscreen, self.monitor(el), source_size)
+        } else {
+            match self.launch_mode() {
+                overlay::LaunchMode::Fullscreen => (true, Self::main_monitor(el), last_size.unwrap_or(source_size)),
+                overlay::LaunchMode::Windowed => (false, Self::main_monitor(el), last_size.unwrap_or(source_size)),
+                overlay::LaunchMode::Remember => {
+                    let m = self
+                        .settings
+                        .get::<String>("last_monitor")
+                        .and_then(|n| Self::monitor_named(el, &n))
+                        .or_else(|| Self::main_monitor(el));
+                    (self.settings.get("last_fullscreen").unwrap_or(true), m, last_size.unwrap_or(source_size))
+                }
+            }
+        };
+        log::info!(
+            "opening {} on {:?} ({:?})",
+            if fullscreen { "fullscreen" } else { "windowed" },
+            monitor.as_ref().and_then(|m| m.name()),
+            self.launch_mode()
+        );
+        attrs = attrs.with_inner_size(size);
+        if fullscreen {
+            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(monitor)));
+        } else if let Some(m) = &monitor {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let (p, ms) = (m.position(), m.size());
+                attrs = attrs.with_position(winit::dpi::PhysicalPosition::new(
+                    p.x + (ms.width as i32 - size.width as i32).max(0) / 2,
+                    p.y + (ms.height as i32 - size.height as i32).max(0) / 2,
+                ));
+            }
+            self.pending_place = m.name();
         }
         let window = Arc::new(el.create_window(attrs)?);
-        self.windowed_size = Some(PhysicalSize::new(fmt.width, fmt.height));
+        self.windowed_size = Some(size);
         #[cfg(target_os = "linux")]
         {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -850,6 +923,12 @@ impl ApplicationHandler<UserEvent> for App {
                 r.poll(ready);
             }
         }
+        // Windowed start on a chosen display: move it once it's on screen.
+        if self.last_present_ns > 0 && now.saturating_sub(self.start_ns) > 300_000_000 {
+            if let Some(out) = self.pending_place.take() {
+                place::move_to_output(&out);
+            }
+        }
         if self.pending_fullscreen.as_ref().is_some_and(|p| now >= p.1) {
             self.finish_fullscreen_move();
         }
@@ -906,6 +985,18 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(r) = &mut self.recorder {
             r.shutdown();
         }
+        // Remember where we were, for "Remember last display, mode and size".
+        if let Some(w) = self.window() {
+            self.settings.set("last_fullscreen", w.fullscreen().is_some());
+            if let Some(name) = w.current_monitor().and_then(|m| m.name()) {
+                self.settings.set("last_monitor", name);
+            }
+            if let Some(sz) = self.windowed_size {
+                self.settings.set("last_window_w", sz.width);
+                self.settings.set("last_window_h", sz.height);
+            }
+            self.settings_dirty_ns = Some(0);
+        }
         if self.settings_dirty_ns.take().is_some() {
             self.settings.save();
         }
@@ -940,6 +1031,46 @@ impl ApplicationHandler<UserEvent> for App {
         self.overlay = None;
         self.renderer = None;
     }
+}
+
+/// Name of the main display. Linux/KDE: the priority-1 output from
+/// `kscreen-doctor -o`; cached for the process lifetime.
+fn main_display_name() -> Option<String> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        {
+            let out = std::process::Command::new("kscreen-doctor").arg("-o").output().ok()?;
+            let text = String::from_utf8_lossy(&out.stdout);
+            // "Output: <id> <name> <uuid>" lines, each followed by its
+            // properties, among them "priority <n>". Strip colour codes.
+            let mut current: Option<String> = None;
+            for raw in text.lines() {
+                let mut line = String::new();
+                let mut esc = false;
+                for ch in raw.chars() {
+                    match (esc, ch) {
+                        (false, '\x1b') => esc = true,
+                        (true, 'm') => esc = false,
+                        (true, _) => {}
+                        (false, c) => line.push(c),
+                    }
+                }
+                let line = line.trim();
+                if let Some(rest) = line.strip_prefix("Output:") {
+                    current = rest.split_whitespace().nth(1).map(str::to_string);
+                } else if line == "priority 1" {
+                    return current;
+                }
+            }
+            None
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    })
+    .clone()
 }
 
 /// $XDG_STATE_HOME/lookinglass/last-run.txt (Linux), %LOCALAPPDATA%\LookinGlass\last-run.txt (Windows).
@@ -1011,6 +1142,7 @@ fn main() -> Result<()> {
         settings: settings::Settings::load(),
         settings_dirty_ns: None,
         cursor_px: None,
+        pending_place: None,
         bar_flash_until_ns: 0,
         test_input: std::env::var("LOOKINGLASS_TEST_INPUT")
             .unwrap_or_default()

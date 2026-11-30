@@ -28,10 +28,40 @@ pub enum MenuAction {
     OpenRecordings,
     SetCardFormat(crate::capture::PixelFormat),
     SetVolume(f32),
+    SetLaunchMode(LaunchMode),
     ToggleMute,
     RestartCapture,
     PrintStats,
     Quit,
+}
+
+/// What LookinGlass does when it starts (Settings ▸ When LookinGlass opens).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchMode {
+    /// Same display, fullscreen/windowed state and window size as last time.
+    Remember,
+    /// Fullscreen on the main display.
+    Fullscreen,
+    /// A window on the main display.
+    Windowed,
+}
+
+impl LaunchMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LaunchMode::Remember => "remember",
+            LaunchMode::Fullscreen => "fullscreen",
+            LaunchMode::Windowed => "windowed",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "remember" => LaunchMode::Remember,
+            "fullscreen" => LaunchMode::Fullscreen,
+            "windowed" => LaunchMode::Windowed,
+            _ => return None,
+        })
+    }
 }
 
 /// Recorder state shown in the menu (filled by `record.rs` on Linux).
@@ -59,6 +89,9 @@ pub struct MenuInfo {
     /// (volume 0..1, muted) when audio is running.
     pub volume: Option<(f32, bool)>,
     pub audio_note: Option<String>,
+    pub launch_mode: LaunchMode,
+    /// Name of the main display (KDE's primary output), for labels.
+    pub main_display: Option<String>,
 }
 
 fn mmss(secs: f64) -> String {
@@ -347,6 +380,21 @@ impl Overlay {
                     if let Some(n) = &info.format_note {
                         ui.separator();
                         ui.label(egui::RichText::new(n).weak());
+                    }
+                });
+                ui.menu_button("Settings", |ui| {
+                    ui.set_min_width(280.0);
+                    ui.label(egui::RichText::new("When LookinGlass opens").weak());
+                    let main = info.main_display.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
+                    for (mode, label) in [
+                        (LaunchMode::Remember, "Remember last display, mode and size".to_string()),
+                        (LaunchMode::Fullscreen, format!("Fullscreen on main display{main}")),
+                        (LaunchMode::Windowed, format!("Windowed on main display{main}")),
+                    ] {
+                        if ui.add(egui::Button::selectable(info.launch_mode == mode, label)).clicked() {
+                            actions.push(MenuAction::SetLaunchMode(mode));
+                            ui.close();
+                        }
                     }
                 });
                 ui.separator();

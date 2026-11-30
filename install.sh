@@ -5,7 +5,7 @@
 #   ~/.local/share/icons/hicolor/scalable/apps/lookinglass.svg
 #
 #   ./install.sh                         build + install (reuses saved launch args)
-#   ./install.sh --args "--fullscreen --monitor DP-6"   set the menu entry's arguments
+#   ./install.sh --args "--fullscreen"   set fixed menu-entry arguments ("" = none, the default)
 #   ./install.sh --uninstall
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -36,9 +36,11 @@ fi
 
 if [[ "${1:-}" == "--args" ]]; then
     mkdir -p "$CONF"
-    printf '%s\n' "${2:?--args needs a value}" > "$ARGS_FILE"
+    printf '%s\n' "${2-}" > "$ARGS_FILE"
 fi
-ARGS="--fullscreen"
+# No arguments by default: the app decides where to open from its own
+# Settings ▸ When LookinGlass opens. Command-line flags override that.
+ARGS=""
 [[ -f "$ARGS_FILE" ]] && ARGS="$(<"$ARGS_FILE")"
 
 cargo build --release
@@ -46,10 +48,10 @@ cargo build --release
 install -Dm755 target/release/lookinglass "$BIN_DIR/lookinglass"
 install -Dm644 packaging/lookinglass.svg "$ICONS/lookinglass.svg"
 mkdir -p "$APPS"
-sed -e "s|@BIN@|$BIN_DIR/lookinglass|g" -e "s|@ARGS@|$ARGS|g" \
+sed -e "s|@BIN@|$BIN_DIR/lookinglass|g" -e "s|@ARGS@|$ARGS|g" -e "s| *$||" \
     packaging/lookinglass.desktop.in > "$APPS/lookinglass.desktop"
 command -v desktop-file-validate >/dev/null && desktop-file-validate "$APPS/lookinglass.desktop"
 refresh
 
 echo "Installed LookinGlass -> $BIN_DIR/lookinglass"
-echo "Menu entry runs: lookinglass $ARGS   (right-click → Open Windowed for a window)"
+echo "Menu entry runs: lookinglass ${ARGS:-(no flags: uses Settings > When LookinGlass opens)}"

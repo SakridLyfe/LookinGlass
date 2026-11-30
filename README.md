@@ -25,8 +25,7 @@ same time), then **latency**.
 ## Install (Linux)
 
 ```sh
-./install.sh --args "--fullscreen --monitor DP-6"   # first time: set what the menu entry runs
-./install.sh                                        # later: rebuild + update, keeps those args
+./install.sh                 # build + install / update
 ./install.sh --uninstall
 ```
 
@@ -71,6 +70,7 @@ Options (`--help`):
 | **Windowed ▸** | back to the previous window size | pick a **content** size: 480p · SD, 720p · HD, 1080p · Full HD, 1440p · QHD, 2160p · 4K UHD |
 | **Recording ▸** | | start/stop recording, instant replay on/off, save replay, open folder (see [Recording](#recording-linux)) |
 | **Card format ▸** | | BGR3 · full colour (4:4:4) or YUYV · recordable (4:2:2) |
+| **Settings ▸** | | *When LookinGlass opens*: Remember last display, mode and size · Fullscreen on main display · Windowed on main display |
 | Restart capture | | |
 | Print stats to log | | |
 | Quit | | |
@@ -82,6 +82,17 @@ Options (`--help`):
   ignore an output change on a fullscreen window. So LookinGlass leaves
   fullscreen and re-enters on the target (one ~2 ms blink).
 - Double-clicking the video toggles fullscreen.
+- **When LookinGlass opens** (Settings ▸). Default: fullscreen on main display.
+  - The *main display* is KDE's primary output (priority 1 in Display
+    Settings; `kscreen-doctor -o`), or the OS primary display elsewhere.
+  - *Remember* restores the display, fullscreen or windowed, and the window
+    size from the last exit.
+  - Wayland doesn't let apps place their own windows, and KWin puts a window
+    back in its original spot when it leaves fullscreen. So a windowed start
+    on a particular display asks KWin to move it, using a one-shot KWin
+    script loaded over D-Bus (`src/place.rs`). On Windows the window is
+    positioned at creation.
+  - Command-line flags (`--fullscreen`, `--monitor`) override the setting.
 - In fullscreen the cursor hides after 2 s idle.
 - The menu is drawn with egui on the same GPU. It costs nothing while closed,
   and about 0.1 ms per frame while open.
