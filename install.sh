@@ -20,6 +20,11 @@ ARGS_FILE="$CONF/launch-args"
 refresh() {
     command -v update-desktop-database >/dev/null && update-desktop-database -q "$APPS" || true
     command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true
+    # KDE: make every KIconLoader (Plasma shell, KWin title bars) drop its
+    # in-memory icon cache, so a changed icon shows without restarting them.
+    rm -f "${XDG_CACHE_HOME:-$HOME/.cache}/icon-cache.kcache"
+    command -v dbus-send >/dev/null && dbus-send --session --type=signal /KIconLoader \
+        org.kde.KIconLoader.iconChanged int32:0 2>/dev/null || true
 }
 
 if [[ "${1:-}" == "--uninstall" ]]; then
