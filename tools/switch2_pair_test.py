@@ -24,6 +24,12 @@ Protocol facts from ndeadly/switch2_controller_research and the espp
 switch2_pro component (MIT), which credits zhantss/ESP32-BLE5-NSController-
 Emulator (MIT).
 
+Motion (gyro): the 30-byte motion carrier format, its smallest-three
+quaternion packing, 800 Hz timing and DualSense axis frame follow
+notsosaelin/PicoSwitch2 (Apache-2.0, https://github.com/notsosaelin/PicoSwitch2,
+firmware/src/motion/ns2_ds5_motion.c), re-implemented here in Python. The
+orientation is integrated from the DualSense gyro in the body frame.
+
 Run as root:  sudo python3 tools/switch2_pair_test.py
 Stop with Ctrl+C. On exit it removes the advertisement and restarts
 bluetooth.service (Load Long Term Keys replaces the kernel's LE key list, so
@@ -31,6 +37,7 @@ a restart restores any other BLE devices' keys).
 """
 
 import fcntl
+import math
 import os
 import collections
 import socket
@@ -270,6 +277,29 @@ ADDR_T = {0: "public", 1: "random", 2: "public-identity", 3: "random-identity"}
 # --split goes back to letting the kernel split them.
 RAW_ACL = "--split" not in sys.argv
 
+# Motion: DualSense gyro/accel into the report. --no-motion sends zeros;
+# --motion-map=x,-z,y says which DualSense axis (x right, y up out of the face,
+# z toward the player) feeds the Switch's x (right: pitch axis), y (forward:
+# roll axis), z (up: yaw axis). Found by testing aim in a game.
+MOTION = "--no-motion" not in sys.argv
+MOTION_ANGLES = "--hold-angles" not in sys.argv
+MOTION_MAP = next((a.split("=", 1)[1].split(",") for a in sys.argv if a.startswith("--motion-map=")), ["x", "-z", "y"])
+# Start from the controller's tilt and pull toward gravity (off: in testing the
+# console's orientation frame doesn't share the accelerometer's 'up', so this
+# skewed yaw and drifted).
+TILT_CORRECTION = "--tilt-correction" in sys.argv
+# Rotate motion into a level frame using gravity, so turning left/right is yaw
+# however the controller is tilted (--no-player-space to send it as measured).
+PLAYER_SPACE = "--player-space" in sys.argv
+# The console reads yaw ~7x slower than pitch from this data (measured: 180
+# degrees of turn moved the aim ~25). Cause unknown; scale it to match.
+YAW_GAIN = float(next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--yaw-gain=")), "1"))
+# Motion block form: the 30-byte (0x1E) carrier that PicoSwitch2 and
+# Puck2Switch2 validated on a real Switch 2; --motion40 uses my partial decode
+# of the 40-byte form (yaw came out ~7x off).
+MOTION40 = "--motion40" in sys.argv
+GYRO_GAIN = float(next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--gyro-gain=")), "1"))
+
 
 class Stats:
     """Controller numbers for LookinGlass's performance overlay.
@@ -508,7 +538,278 @@ class Pad:
         self.changes = 0
         self.pressed = 0  # button-down count (wake trigger)
         self.press_t = None  # evdev time of the oldest button/d-pad change not yet sent
+        # DualSense motion (evdev ABS_X/Y/Z accel, ABS_RX/RY/RZ gyro) and its
+        # units per g / per deg/s.
+        self.motion = [0, 8192, 0, 0, 0, 0]
+        self.acc_res, self.gyro_res = 8192, 1024
+        self.quat = [1.0, 0.0, 0.0, 0.0]  # orientation (w, x, y, z), integrated from the gyro
+        self.motion_t = None
         self.sent_press = None
+
+    def motion_res(self, fd):
+        def res(code):
+            b = fcntl.ioctl(fd, 0x80184540 + code, b"\0" * 24)
+            return struct.unpack("6i", b)[5] or None
+        try:
+            self.acc_res = res(0) or 8192
+            self.gyro_res = res(3) or 1024
+        except OSError:
+            pass
+
+    def motion_block(self):
+        """The Pro Controller 2's packed 40-byte motion block (report 0x09
+        bytes 0x0F..0x36), decoded from real-controller captures:
+          bits 0-11 timestamp (1.25 ms ticks, wraps), 12-23 ticks since the
+          previous report, byte 3 = 0x0F, then
+          2 bits       which quaternion component is the largest (left out)
+          3 bits       flags (0)
+          3 x 21 bits  the other three components divided by the largest,
+                       unsigned: (c + 1) / 2 * (2^21 - 1)   (as SDL decodes
+                       the wired 25-bit version of this format)
+          3 x 14 bits  accel, sample 1 (4096 per g)
+          3 x 16 bits  gyro, sample 1 (2000 deg/s full scale)
+          3 x 13 bits  accel, sample 2 (2048 per g)
+          3 x 16 bits  gyro, sample 2
+          3 x 14 bits  accel, sample 3 (4096 per g)
+        Axes: x right (pitch), y forward (roll), z up out of the face (yaw)."""
+        now = time.monotonic()
+        # Interval since the last report that actually went out (commit_motion).
+        dt = 0.0 if self.motion_t is None else min(now - self.motion_t, 0.1)
+        self.motion_pending_t = now
+        acc, gyr = self.mapped()
+        acc, gyr = self.level(acc), self.level(gyr)
+        gyr[2] *= YAW_GAIN
+        g16 = [round(v * 32767 / 2000) for v in gyr]
+        a14 = [round(v * 4096) for v in acc]
+        a13 = [round(v * 2048) for v in acc]
+        self.last_motion = (acc, gyr)
+        ms = int(now * 1000)
+        bits = 0
+        pos = 0
+
+        def put(v, w):  # signed, clamped
+            nonlocal bits, pos
+            lim = 1 << (w - 1)
+            v = max(-lim, min(lim - 1, int(v)))
+            bits |= (v & ((1 << w) - 1)) << pos
+            pos += w
+
+        def putu(v, w):  # unsigned, masked
+            nonlocal bits, pos
+            bits |= (int(v) & ((1 << w) - 1)) << pos
+            pos += w
+
+        ticks = int(now * 800)  # the IMU clock counts 1.25 ms steps
+        putu(ticks, 12)
+        putu(round(dt * 800), 12)
+        putu(0x0F, 8)
+        index, fields = self.packed_quat()
+        putu(index, 2)
+        putu(0, 3)
+        for v in fields:
+            putu(v, 21)
+        for v in a14:
+            put(v, 14)
+        for v in g16:
+            put(v, 16)
+        for v in a13:
+            put(v, 13)
+        for v in g16:
+            put(v, 16)
+        for v in a14:
+            put(v, 14)
+        return bits.to_bytes(40, "little")
+
+    def mapped(self):
+        """Current DualSense motion in the Switch's axes: (accel g, gyro deg/s)."""
+        m = self.motion
+        ds = {"x": (m[0], m[3]), "y": (m[1], m[4]), "z": (m[2], m[5])}
+        acc, gyr = [], []
+        for spec in MOTION_MAP:
+            sign = -1 if spec.startswith("-") else 1
+            a, g = ds[spec[-1]]
+            acc.append(sign * a / self.acc_res)
+            gyr.append(sign * g / self.gyro_res * GYRO_GAIN)
+        return acc, gyr
+
+    def level(self, v):
+        """Rotate a body-frame vector into a level frame: the shortest rotation
+        that takes the smoothed gravity direction to straight up. Turning the
+        controller about the vertical then all lands on yaw however it's held."""
+        g = getattr(self, "grav", None)
+        if not PLAYER_SPACE or g is None:
+            return v
+        n = math.sqrt(sum(c * c for c in g))
+        if n < 0.5:
+            return v
+        gx, gy, gz = (c / n for c in g)
+        # Axis = g x up, angle = acos(g . up); Rodrigues' rotation.
+        kx, ky = gy, -gx
+        sin_a = math.sqrt(kx * kx + ky * ky)
+        cos_a = gz
+        if sin_a < 1e-6:
+            return v if cos_a > 0 else [v[0], -v[1], -v[2]]
+        kx, ky = kx / sin_a, ky / sin_a
+        vx, vy, vz = v
+        dot = kx * vx + ky * vy
+        cx, cy, cz = ky * vz, -kx * vz, kx * vy - ky * vx  # k x v (kz = 0)
+        return [vx * cos_a + cx * sin_a + kx * dot * (1 - cos_a),
+                vy * cos_a + cy * sin_a + ky * dot * (1 - cos_a),
+                vz * cos_a + cz * sin_a]
+
+    def commit_motion(self):
+        """The report just built was sent: time the next one from it."""
+        t = getattr(self, "motion_pending_t", None)
+        if t is not None:
+            self.motion_t = t
+        tick = getattr(self, "tick800_pending", None)
+        if tick is not None:
+            self.tick800 = tick
+
+    def motion_sample(self, evdev_t):
+        """Fold one DualSense sample into the orientation, using the sensor's
+        own timestamp so every sample counts with its real interval."""
+        us = getattr(self, "motion_us", None)
+        last = getattr(self, "motion_last_us", None)
+        if us is not None and last is not None:
+            dt = ((us - last) & 0xFFFFFFFF) / 1e6
+        else:
+            prev = getattr(self, "motion_last_t", None)
+            dt = evdev_t - prev if prev is not None else 0.0
+        self.motion_last_us, self.motion_last_t = us, evdev_t
+        acc, gyr = self.mapped()
+        # Smoothed gravity (~0.3 s), for the level frame.
+        g = getattr(self, "grav", None)
+        a = 1.0 if g is None else min(1.0, max(dt, 0.0) / 0.3)
+        self.grav = list(acc) if g is None else [g[i] + a * (acc[i] - g[i]) for i in range(3)]
+        acc, gyr = self.level(acc), self.level(gyr)
+        gyr[2] *= YAW_GAIN
+        if not MOTION_ANGLES:
+            return
+        with self.lock:
+            if TILT_CORRECTION and not getattr(self, "quat_seeded", False):
+                self.seed_from_gravity(acc)
+            elif 0 < dt < 0.05:
+                self.integrate(self.corrected(gyr, acc) if TILT_CORRECTION else gyr, dt)
+
+    def seed_from_gravity(self, acc):
+        """Start with the controller's real tilt: rotate the measured 'up'
+        (accelerometer, body frame) onto world up. Yaw starts at 0."""
+        n = math.sqrt(sum(a * a for a in acc))
+        if not 0.7 < n < 1.3:
+            return
+        ax, ay, az = (a / n for a in acc)
+        # Shortest rotation taking body-up (ax, ay, az) to world (0, 0, 1).
+        w = 1 + az
+        if w < 1e-6:
+            self.quat = [0.0, 1.0, 0.0, 0.0]
+        else:
+            q = [w, ay, -ax, 0.0]
+            m = math.sqrt(sum(c * c for c in q))
+            self.quat = [c / m for c in q]
+        self.quat_seeded = True
+
+    def corrected(self, gyr, acc):
+        """Mahony-style tilt correction: nudge the rate so the orientation's
+        idea of 'up' follows the accelerometer (only when the controller isn't
+        being shaken), so the orientation and the accel samples agree."""
+        n = math.sqrt(sum(a * a for a in acc))
+        if not 0.85 < n < 1.15:
+            return gyr
+        ax, ay, az = (a / n for a in acc)
+        w, x, y, z = self.quat
+        # World up seen in the body frame: third row of R (body -> world).
+        vx = 2 * (x * z - w * y)
+        vy = 2 * (y * z + w * x)
+        vz = w * w - x * x - y * y + z * z
+        ex, ey, ez = ay * vz - az * vy, az * vx - ax * vz, ax * vy - ay * vx
+        k = math.degrees(2.0)  # 2 rad/s per unit error, in deg/s
+        return [gyr[0] + k * ex, gyr[1] + k * ey, gyr[2] + k * ez]
+
+    def integrate(self, gyr, dt):
+        """Rotate the orientation by the body-frame rate gyr (deg/s) over dt."""
+        wx, wy, wz = (math.radians(v) * dt for v in gyr)
+        ang = math.sqrt(wx * wx + wy * wy + wz * wz)
+        if ang < 1e-9:
+            return
+        s_ = math.sin(ang / 2) / ang
+        d = (math.cos(ang / 2), wx * s_, wy * s_, wz * s_)
+        w, x, y, z = self.quat
+        q = (w * d[0] - x * d[1] - y * d[2] - z * d[3],
+             w * d[1] + x * d[0] + y * d[3] - z * d[2],
+             w * d[2] - x * d[3] + y * d[0] + z * d[1],
+             w * d[3] + x * d[2] - y * d[1] + z * d[0])
+        n = math.sqrt(sum(c * c for c in q))
+        self.quat = [c / n for c in q]
+
+    def motion_block30(self):
+        """The 30-byte motion carrier (report byte 0x0E = 0x1E), as built by
+        PicoSwitch2 / Puck2Switch2 (Apache-2.0), hardware-validated there:
+          [0..1]  12-bit 800 Hz tick | ticks since the previous report << 12 (1..15)
+          [2..3]  00 0C (nominal temperature)
+          [4..15] orientation quaternion, smallest-three: state k (0=w,1=x,2=y,3=z)
+                  omits component k (made positive); the next three cyclically,
+                  each c in +-1/sqrt2 stored as (c/sqrt2 + 0.5) * 2^26 / 2^25 / 2^24
+                  in lanes G0 (5..7 + byte 8 bits 0-1), G1 (9..11 + byte 12 bits
+                  0-1), G2 (13..15 + byte 4 bits 0-1, state in its bits 24-25)
+          [16..27] accel x, y, z: int32 LE, g * 4096 * 68963
+          [28..29] 00 02
+        Axes: x = pitch axis (right), y = roll axis (forward), z = yaw axis (up)."""
+        now = time.monotonic()
+        last = self.motion_t
+        count = 1 if last is None else max(1, min(15, round((now - last) * 800)))
+        self.motion_pending_t = now
+        tick = (getattr(self, "tick800", 0) + count) & 0xFFF
+        self.tick800_pending = tick
+        acc, gyr = self.mapped()
+        acc, gyr = self.level(acc), self.level(gyr)
+        self.last_motion = (acc, gyr)
+        out = bytearray(30)
+        timing = tick | (count << 12)
+        out[0], out[1] = timing & 0xFF, timing >> 8
+        out[2], out[3] = 0x00, 0x0C
+        g0, g1, g2 = self.smallest_three()
+        out[5:8] = (g0 & 0xFFFFFF).to_bytes(3, "little")
+        out[8] = (g0 >> 24) & 3
+        out[9:12] = (g1 & 0xFFFFFF).to_bytes(3, "little")
+        out[12] = (g1 >> 24) & 3
+        out[13:16] = (g2 & 0xFFFFFF).to_bytes(3, "little")
+        out[4] = (g2 >> 24) & 3
+        for i, a in enumerate(acc):
+            v = max(-(1 << 31), min((1 << 31) - 1, int(a * 4096 * 68963)))
+            out[16 + 4 * i:20 + 4 * i] = v.to_bytes(4, "little", signed=True)
+        out[29] = 0x02
+        return bytes(out)
+
+    def smallest_three(self):
+        wire = self.quat  # w, x, y, z
+        r2 = 1 / math.sqrt(2)
+        om = getattr(self, "omitted", 0)
+        if any(i != om and abs(wire[i]) > r2 for i in range(4)):
+            om = max(range(4), key=lambda i: abs(wire[i]))
+            self.omitted = om
+        sign = -1.0 if wire[om] < 0 else 1.0
+        c = [wire[(om + k) & 3] * sign for k in (1, 2, 3)]
+
+        def enc(v, bits):
+            full = 1 << bits
+            x = (v * r2 + 0.5) * full
+            return 0 if x <= 0 else full - 1 if x >= full - 1 else int(x + 0.5)
+
+        return enc(c[0], 26), enc(c[1], 25), (om << 24) | enc(c[2], 24)
+
+    def packed_quat(self):
+        """(index, three 21-bit fields). SDL's decoder: index 3 means w is the
+        omitted (largest) one and the fields are x, y, z; index 0 -> x omitted,
+        fields y, z, w; 1 -> y omitted, fields z, w, x; 2 -> z omitted, fields w, x, y."""
+        q = self.quat  # w, x, y, z
+        big = max(range(4), key=lambda i: abs(q[i]))
+        sign = 1 if q[big] >= 0 else -1
+        order = {0: (3, (1, 2, 3)), 1: (0, (2, 3, 0)), 2: (1, (3, 0, 1)), 3: (2, (0, 1, 2))}[big]
+        index, others = order
+        full = (1 << 21) - 1
+        fields = [max(0, min(full, round((sign * q[i] / abs(q[big]) + 1) / 2 * full))) for i in others]
+        return index, fields
 
     def reset(self):
         """Neutral state: nothing held, sticks centred."""
@@ -570,7 +871,14 @@ class Pad:
             stick(8, self.axes[3], self.axes[4], CAL_RIGHT)
             r[0x0B] = 0x38 if features & 0x20 else 0x30
             if features & 0x04:
-                r[0x0E] = 0x28  # motion block present (left zero)
+                if MOTION40:
+                    r[0x0E] = 0x28
+                    if MOTION:
+                        r[0x0F:0x37] = self.motion_block()
+                else:
+                    r[0x0E] = 0x1E
+                    if MOTION:
+                        r[0x0F:0x0F + 30] = self.motion_block30()
             return bytes(r)
 
 
@@ -613,21 +921,33 @@ def find_event_nodes():
             name = open(f"/sys/class/input/{e}/device/name").read().strip()
         except OSError:
             continue
-        if "DualSense" in name and "Motion" not in name:
-            found.append((f"/dev/input/{e}", name, "Touchpad" in name))
+        if "DualSense" in name:
+            kind = "motion" if "Motion" in name else "touchpad" if "Touchpad" in name else "pad"
+            found.append((f"/dev/input/{e}", name, kind))
     return found
 
 
-def input_thread(path, touchpad, pad):
+def input_thread(path, kind, pad):
     fmt = "llHHi"
     sz = struct.calcsize(fmt)
+    touchpad = kind == "touchpad"
     try:
         with open(path, "rb", buffering=0) as f:
+            if kind == "motion":
+                pad.motion_res(f.fileno())
             while True:
                 d = f.read(sz)
                 if not d:
                     return
                 sec, usec, typ, code, val = struct.unpack(fmt, d)
+                if kind == "motion":
+                    if typ == 3 and code < 6:
+                        pad.motion[code] = val
+                    elif typ == 4 and code == 5:  # MSC_TIMESTAMP, microseconds
+                        pad.motion_us = val
+                    elif typ == 0 and code == 0:  # SYN_REPORT: one complete sample
+                        pad.motion_sample(sec + usec / 1e6)
+                    continue
                 pad.handle(typ, code, val, touchpad, sec + usec / 1e6)
     except OSError:
         pass  # controller went away (Bluetooth disconnect)
@@ -651,7 +971,7 @@ def input_watcher(pad):
                     phys = open(f"/sys/class/input/{os.path.basename(path)}/device/phys").read()
                 except OSError:
                     phys = ""
-                if not tp:
+                if tp == "pad":
                     STATS.input = "USB" if phys.startswith("usb") else "Bluetooth"
                 log(f"input: {name} ({path}, {STATS.input})")
         if first and not active:
@@ -897,7 +1217,7 @@ class Session:
         """Free send-buffer space (Bluetooth sockets report free space for TIOCOUTQ)."""
         try:
             return struct.unpack("i", fcntl.ioctl(self.s.fileno(), termios.TIOCOUTQ, b"\0" * 4))[0]
-        except OSError:
+        except (OSError, ValueError):  # ValueError: socket already closed
             return -1
 
     def stream(self):
@@ -946,6 +1266,7 @@ class Session:
                 counter += 1
                 self.sent += 1
                 STATS.report_sent()
+                self.pad.commit_motion()
                 if self.pad.sent_press is not None:
                     STATS.wait.append(max(0.0, (time.time() - self.pad.sent_press) * 1000))
                 if per_pkt is None:
@@ -956,6 +1277,11 @@ class Session:
             else:
                 skipped += 1
             now = time.monotonic()
+            if now - last_log > 5 and getattr(self.pad, "last_motion", None):
+                acc, gyr = self.pad.last_motion
+                log("motion sent: accel " + " ".join(f"{v:+.2f}" for v in acc) + " g, gyro "
+                    + " ".join(f"{v:+.0f}" for v in gyr) + " deg/s, orientation "
+                    + " ".join(f"{v:+.2f}" for v in self.pad.quat))
             if now - last_log > 5:
                 log(f"streaming: {self.sent} sent, {skipped} retries (adapter busy), {queued} waiting, "
                     f"link interval {self.mon.interval_ms:.2f} ms")

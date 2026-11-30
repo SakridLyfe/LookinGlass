@@ -556,6 +556,39 @@ fn speaker_icon(ui: &mut egui::Ui, vol: f32, muted: bool) -> egui::Response {
 // ------------------------------------------------------------ perf overlay
 
 /// Top-left panel: key numbers plus three rolling graphs.
+// One colour per graph line; the words naming a line use the same colour.
+const C_PICTURE: egui::Color32 = egui::Color32::from_rgb(74, 222, 128); // green
+const C_AUDIO: egui::Color32 = egui::Color32::from_rgb(192, 132, 252); // purple
+const C_APP: egui::Color32 = egui::Color32::from_rgb(96, 165, 250); // blue
+const C_INTERVAL: egui::Color32 = egui::Color32::from_rgb(251, 191, 36); // amber
+const C_ADAPTER: egui::Color32 = egui::Color32::from_rgb(34, 211, 238); // cyan
+const C_PRESS: egui::Color32 = egui::Color32::from_rgb(244, 114, 182); // pink
+const C_TEXT: egui::Color32 = egui::Color32::from_gray(220);
+const C_DIM: egui::Color32 = egui::Color32::from_gray(150);
+
+/// A small label made of differently coloured pieces.
+fn rich(ui: &mut egui::Ui, parts: &[(&str, egui::Color32)]) {
+    let mut job = egui::text::LayoutJob::default();
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    for (t, c) in parts {
+        job.append(t, 0.0, egui::TextFormat { font_id: font.clone(), color: *c, ..Default::default() });
+    }
+    ui.label(job);
+}
+
+/// Row label colour: the colour of the graph line it describes, if any.
+fn row_color(label: &str) -> egui::Color32 {
+    match label {
+        "Capture to screen" => C_PICTURE,
+        "LookinGlass share" => C_APP,
+        "Frame pacing" => C_INTERVAL,
+        "Audio" => C_AUDIO,
+        "In the adapter" => C_ADAPTER,
+        "Press to adapter" => C_PRESS,
+        _ => egui::Color32::from_gray(170),
+    }
+}
+
 fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
     let screen = ui.max_rect();
     let h = if d.controller.is_some() { 740.0 } else { 420.0 };
@@ -574,22 +607,20 @@ fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
             ui.add_space(4.0);
             egui::Grid::new("perf-rows").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
                 for (k, v) in &d.rows {
-                    ui.label(egui::RichText::new(k).small().color(egui::Color32::from_gray(170)));
+                    ui.label(egui::RichText::new(k).small().color(row_color(k)));
                     ui.label(egui::RichText::new(v).monospace().size(10.5));
                     ui.end_row();
                 }
             });
             ui.add_space(6.0);
-            let green = egui::Color32::from_rgb(74, 222, 128);
-            let blue = egui::Color32::from_rgb(96, 165, 250);
-            let amber = egui::Color32::from_rgb(251, 191, 36);
-            latency_graph(ui, d, green, blue);
+            latency_graph(ui, d);
             ui.add_space(4.0);
             let n = d.nominal.max(1.0);
-            graph(ui, "Frame interval on screen (ms)", &[(&d.interval, amber)], n - 8.0, n + 8.0, Some(n));
+            rich(ui, &[("Frame interval on screen", C_INTERVAL), (" (ms)", C_TEXT)]);
+            graph(ui, &[(&d.interval, C_INTERVAL)], n - 8.0, n + 8.0, Some(n));
             if let Some(c) = &d.controller {
                 ui.add_space(8.0);
-                controller_section(ui, c, blue, amber);
+                controller_section(ui, c);
             }
         });
 }
@@ -613,7 +644,7 @@ fn p99(v: &[f32]) -> f32 {
 }
 
 /// Switch 2 controller bridge: report rate and where input waits.
-fn controller_section(ui: &mut egui::Ui, c: &crate::controller::ControllerStats, blue: egui::Color32, amber: egui::Color32) {
+fn controller_section(ui: &mut egui::Ui, c: &crate::controller::ControllerStats) {
     ui.label(egui::RichText::new("Controller to console").strong());
     ui.add_space(2.0);
     let (a50, w50) = (p50(&c.adapter), p50(&c.wait));
@@ -643,21 +674,22 @@ fn controller_section(ui: &mut egui::Ui, c: &crate::controller::ControllerStats,
     ];
     egui::Grid::new("perf-controller").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
         for (k, v) in rows {
-            ui.label(egui::RichText::new(k).small().color(egui::Color32::from_gray(170)));
+            ui.label(egui::RichText::new(k).small().color(row_color(k)));
             ui.label(egui::RichText::new(v).monospace().size(10.5));
             ui.end_row();
         }
     });
     ui.add_space(4.0);
     let top = |v: &[f32]| (v.iter().copied().fold(0.0f32, f32::max) * 1.25).clamp(10.0, 100.0);
-    graph(ui, "Time in Bluetooth adapter, per packet (ms)", &[(&c.adapter, blue)], 0.0, top(&c.adapter), Some(c.link_ms));
+    rich(ui, &[("Time in the adapter", C_ADAPTER), (", per packet (ms; line = link slot)", C_TEXT)]);
+    graph(ui, &[(&c.adapter, C_ADAPTER)], 0.0, top(&c.adapter), Some(c.link_ms));
     ui.add_space(4.0);
-    graph(ui, "Button press to adapter, per press (ms)", &[(&c.wait, amber)], 0.0, top(&c.wait), None);
+    rich(ui, &[("Button press to adapter", C_PRESS), (", per press (ms)", C_TEXT)]);
+    graph(ui, &[(&c.wait, C_PRESS)], 0.0, top(&c.wait), None);
 }
 
 /// One rolling line graph with an optional reference line and min/max labels.
-fn graph(ui: &mut egui::Ui, title: &str, series: &[(&Vec<f32>, egui::Color32)], y0: f32, y1: f32, reference: Option<f32>) {
-    ui.label(egui::RichText::new(title).small());
+fn graph(ui: &mut egui::Ui, series: &[(&Vec<f32>, egui::Color32)], y0: f32, y1: f32, reference: Option<f32>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(316.0, 64.0), egui::Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 4.0, egui::Color32::from_white_alpha(10));
@@ -1121,9 +1153,9 @@ pub fn sync_verdict(d: f32) -> (&'static str, egui::Color32) {
 
 /// Video and audio latency on one axis, with LookinGlass's own share, the
 /// ±20 ms "in sync" band around the picture, and an A/V sync marker.
-fn latency_graph(ui: &mut egui::Ui, d: &PerfData, green: egui::Color32, blue: egui::Color32) {
-    let purple = egui::Color32::from_rgb(192, 132, 252);
-    ui.label(egui::RichText::new("Latency: video vs audio (ms)").small());
+fn latency_graph(ui: &mut egui::Ui, d: &PerfData) {
+    let (green, blue, purple) = (C_PICTURE, C_APP, C_AUDIO);
+    rich(ui, &[("Latency: ", C_TEXT), ("video", green), (" vs ", C_TEXT), ("audio", purple), (" (ms)", C_TEXT)]);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(316.0, 96.0), egui::Sense::hover());
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 4.0, egui::Color32::from_white_alpha(10));
@@ -1172,10 +1204,16 @@ fn latency_graph(ui: &mut egui::Ui, d: &PerfData, green: egui::Color32, blue: eg
     let dim = egui::Color32::from_gray(150);
     p.text(rect.left_top() + egui::vec2(3.0, 2.0), egui::Align2::LEFT_TOP, format!("{y1:.0}"), font.clone(), dim);
     p.text(rect.left_bottom() + egui::vec2(3.0, -2.0), egui::Align2::LEFT_BOTTOM, "0", font, dim);
-    ui.label(
-        egui::RichText::new("green: picture   purple: audio (est.)   blue: LookinGlass share   band: ±20 ms")
-            .small()
-            .color(egui::Color32::from_gray(150)),
+    rich(
+        ui,
+        &[
+            ("picture", green),
+            ("   ", C_DIM),
+            ("audio (est.)", purple),
+            ("   ", C_DIM),
+            ("LookinGlass share", blue),
+            ("   band: ±20 ms", C_DIM),
+        ],
     );
 }
 
