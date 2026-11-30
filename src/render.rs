@@ -234,7 +234,8 @@ impl Renderer {
                 },
             ],
         });
-        let hdr_supported = caps.format_capabilities.iter().any(|fc| {
+        // LOOKINGLASS_NO_HDR_SWAPCHAIN=1 forces the GPU tonemap path (testing).
+        let hdr_supported = std::env::var_os("LOOKINGLASS_NO_HDR_SWAPCHAIN").is_none() && caps.format_capabilities.iter().any(|fc| {
             fc.format == wgpu::TextureFormat::Rgb10a2Unorm && fc.color_spaces.contains(wgpu::SurfaceColorSpaces::BT2100_PQ)
         });
         let ui_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {

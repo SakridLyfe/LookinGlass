@@ -381,8 +381,8 @@ impl V4l2Source {
             pixel,
             matrix,
             full_range,
-            // colorspace 10 = BT.2020, xfer_func 5 = SMPTE 2084 (PQ)
-            hdr: p.colorspace == 10 && p.xfer_func == 5,
+            // V4L2_COLORSPACE_BT2020 = 10, V4L2_XFER_FUNC_SMPTE2084 = 7 (PQ)
+            hdr: p.colorspace == 10 && p.xfer_func == 7,
             rate_mhz,
         })
     }
