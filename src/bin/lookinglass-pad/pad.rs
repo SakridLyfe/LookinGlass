@@ -149,6 +149,8 @@ pub struct State {
     motion_t: Option<Instant>,
     motion_pending_t: Option<Instant>,
     pub opts: Options,
+    /// Send gravity derived from the orientation (keyboard/mouse active).
+    synth_gravity: bool,
     cal_left: [f32; 6],
     cal_right: [f32; 6],
 }
@@ -162,6 +164,8 @@ pub struct Pad {
     pub pressed: Mutex<u64>,
     /// The controller being read, if any.
     pub dev: Mutex<Option<DevInfo>>,
+    /// Keyboard and mouse as the controller.
+    pub kbm: crate::kbm::Kbm,
 }
 
 impl Pad {
@@ -187,6 +191,7 @@ impl Pad {
                 motion_t: None,
                 motion_pending_t: None,
                 opts: Options::default(),
+                synth_gravity: false,
                 cal_left: decode_cal(&f[2].1[0x28..0x31]),
                 cal_right: decode_cal(&f[3].1[0x28..0x31]),
             }),
@@ -194,6 +199,7 @@ impl Pad {
             changes: Mutex::new(0),
             pressed: Mutex::new(0),
             dev: Mutex::new(None),
+            kbm: Default::default(),
         })
     }
 
@@ -232,6 +238,34 @@ impl Pad {
         }
     }
 
+    /// The physical controller's button bytes 2..4.
+    pub fn button_bits(&self) -> [u8; 3] {
+        let s = self.state.lock().unwrap();
+        [s.b[2], s.b[3], s.b[4]]
+    }
+
+    /// Keyboard/mouse input arrived: send soon; a key press can also wake
+    /// the console.
+    pub fn kbm_input(&self, pressed: bool) {
+        if pressed {
+            *self.pressed.lock().unwrap() += 1;
+        }
+        self.bump();
+    }
+
+    /// Mouse aim through the orientation: yaw about world up (so turning
+    /// stays level), pitch about the controller's own x axis.
+    pub fn rotate_aim(&self, yaw_deg: f32, pitch_deg: f32) {
+        let mut s = self.state.lock().unwrap();
+        let (sy, sx) = (if s.opts.invert_yaw { -1.0 } else { 1.0 }, if s.opts.invert_pitch { -1.0 } else { 1.0 });
+        let (hy, hp) = ((yaw_deg * sy).to_radians() / 2.0, (pitch_deg * sx).to_radians() / 2.0);
+        let z = [hy.cos(), 0.0, 0.0, hy.sin()];
+        let x = [hp.cos(), hp.sin(), 0.0, 0.0];
+        let q = qmul(qmul(z, s.quat), x);
+        let n = q.iter().map(|c| c * c).sum::<f32>().sqrt();
+        s.quat = q.map(|c| c / n);
+    }
+
     pub fn set_options(&self, o: Options) {
         self.state.lock().unwrap().opts = o;
     }
@@ -240,6 +274,15 @@ impl Pad {
     pub fn recenter(&self) {
         self.state.lock().unwrap().quat = [1.0, 0.0, 0.0, 0.0];
     }
+}
+
+fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
 }
 
 // DualSense evdev codes -> (report byte, bit). Positional Nintendo layout:
@@ -321,14 +364,17 @@ impl Pad {
         match (typ, code) {
             (3, 0..=5) => s.motion[code as usize] = val,
             (4, 5) => s.motion_us = Some(val as u32), // MSC_TIMESTAMP, microseconds
-            (0, 0) => s.motion_sample(ts),            // SYN_REPORT: one complete sample
+            (0, 0) => s.motion_sample(ts, !self.kbm.active()), // SYN_REPORT: one complete sample
             _ => {}
         }
     }
 
     /// The 63-byte Pro Controller 2 input report body.
     pub fn report(&self, counter: u8, features: u8) -> [u8; 63] {
+        let k = self.kbm.sample(Instant::now(), self.button_bits());
+        let kbm_on = self.kbm.active();
         let mut s = self.state.lock().unwrap();
+        s.synth_gravity = kbm_on;
         s.sent_press = s.press_t.take();
         let mut r = [0u8; 63];
         r[0] = counter;
@@ -342,9 +388,15 @@ impl Pad {
             | if hx > 0 { 0x02 } else { 0 }
             | if hx < 0 { 0x04 } else { 0 }
             | if hy < 0 { 0x08 } else { 0 };
+        r[2] |= k.buttons[0];
+        r[3] |= k.buttons[1];
+        r[4] |= k.buttons[2];
         let (cl, cr) = (s.cal_left, s.cal_right);
-        stick(&mut r, 5, s.axes[0], s.axes[1], &cl);
-        stick(&mut r, 8, s.axes[2], s.axes[3], &cr);
+        // Keyboard/mouse sticks win while they're deflected.
+        let left = k.left.unwrap_or((norm(s.axes[0]), -norm(s.axes[1])));
+        let right = k.right.unwrap_or((norm(s.axes[2]), -norm(s.axes[3])));
+        stick(&mut r, 5, left, &cl);
+        stick(&mut r, 8, right, &cr);
         r[0x0B] = if features & 0x20 != 0 { 0x38 } else { 0x30 };
         if features & 0x04 != 0 {
             r[0x0E] = 0x1E;
@@ -370,11 +422,12 @@ fn cal_axis(x: f32, centre: f32, plus: f32, minus: f32) -> u32 {
     (centre + x * if x > 0.0 { plus } else { minus }).round().clamp(0.0, 4095.0) as u32
 }
 
-/// Packed 12-bit stick at r[off..off+3], mapped through the calibration this
-/// "controller" reports (the console maps raw values through it).
-fn stick(r: &mut [u8; 63], off: usize, x: i32, y: i32, cal: &[f32; 6]) {
-    let xv = cal_axis(norm(x), cal[0], cal[2], cal[4]);
-    let yv = cal_axis(-norm(y), cal[1], cal[3], cal[5]); // evdev: down = +; Switch: up = +
+/// Packed 12-bit stick at r[off..off+3] from (x, y) in -1..1 (y up), mapped
+/// through the calibration this "controller" reports (the console maps raw
+/// values through it).
+fn stick(r: &mut [u8; 63], off: usize, (x, y): (f32, f32), cal: &[f32; 6]) {
+    let xv = cal_axis(x, cal[0], cal[2], cal[4]);
+    let yv = cal_axis(y, cal[1], cal[3], cal[5]);
     r[off] = (xv & 0xFF) as u8;
     r[off + 1] = (((yv & 0x0F) << 4) | ((xv >> 8) & 0x0F)) as u8;
     r[off + 2] = ((yv >> 4) & 0xFF) as u8;
@@ -401,14 +454,14 @@ impl State {
 
     /// Fold one DualSense sample into the orientation, using the sensor's own
     /// timestamp so every sample counts with its real interval.
-    fn motion_sample(&mut self, evdev_t: f64) {
+    fn motion_sample(&mut self, evdev_t: f64, integrate: bool) {
         let dt = match (self.motion_us, self.motion_last_us) {
             (Some(us), Some(last)) => us.wrapping_sub(last) as f64 / 1e6,
             _ => self.motion_last_t.map_or(0.0, |p| evdev_t - p),
         };
         self.motion_last_us = self.motion_us;
         self.motion_last_t = Some(evdev_t);
-        if dt > 0.0 && dt < 0.05 {
+        if integrate && dt > 0.0 && dt < 0.05 {
             let (_, gyr) = self.mapped();
             self.integrate(gyr, dt as f32);
         }
@@ -444,6 +497,13 @@ impl State {
     ///            G2 (13..15 + byte 4 bits 0-1; state in its bits 24-25)
     ///   [16..27] accel x, y, z: int32 LE, g·4096·68963
     ///   [28..29] 00 02
+    /// World "up" seen from the controller, from the orientation: the
+    /// accelerometer reading a still controller in that orientation gives.
+    fn gravity_from_orientation(&self) -> [f32; 3] {
+        let [w, x, y, z] = self.quat;
+        [2.0 * (x * z - w * y), 2.0 * (y * z + w * x), w * w - x * x - y * y + z * z]
+    }
+
     fn motion_block30(&mut self) -> [u8; 30] {
         let now = Instant::now();
         let count = self
@@ -452,7 +512,10 @@ impl State {
         self.motion_pending_t = Some(now);
         let tick = (self.tick800 + count) & 0xFFF;
         self.tick_pending = tick;
-        let (acc, _) = self.mapped();
+        // While the mouse drives the orientation, the (idle) controller's own
+        // tilt would disagree with it and the game's motion fusion would pull
+        // the aim towards that tilt; send the gravity that matches instead.
+        let acc = if self.synth_gravity { self.gravity_from_orientation() } else { self.mapped().0 };
         let mut out = [0u8; 30];
         let timing = tick | (count << 12);
         out[0] = timing as u8;
@@ -694,7 +757,7 @@ mod tests {
         s.motion = [0, 8192, 0, 90 * 1024, 0, 0]; // 90 deg/s about DualSense x
         for i in 0..=250u32 {
             s.motion_us = Some(i * 4000);
-            s.motion_sample(i as f64 * 0.004);
+            s.motion_sample(i as f64 * 0.004, true);
         }
         let q = s.quat;
         assert!((q[0] - 0.7071).abs() < 0.01 && (q[1] - 0.7071).abs() < 0.01, "{q:?}");

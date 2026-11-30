@@ -12,6 +12,10 @@
 //!   -> {"cmd":"wake"}                send the wake/connect signal for 10 s
 //!   -> {"cmd":"recenter"}            gyro: current orientation becomes forward
 //!   -> {"cmd":"identify"}            rumble and flash the controller
+//!   -> {"cmd":"kbm","enabled":true,"mouse":"hybrid|stick|gyro","aim_button":"ZL",
+//!       "stick_sens":0.25,"stick_deadzone":0.12,"stick_curve":1.0,"gyro_sens":0.05,"invert_y":false}
+//!   -> {"cmd":"release"} / {"cmd":"capture"}   keyboard and mouse to the desktop / back
+//!   -> {"cmd":"focus","focused":true}  LookinGlass focus, every second (capture needs it)
 //!   -> {"cmd":"options","motion":true,"gyro_gain":1.0,"invert_pitch":false,"invert_yaw":false,"swap_ab":false}
 //!   <- {"type":"ok"} / {"type":"error","message":...}
 //!
@@ -23,6 +27,7 @@
 //! raw HCI socket. The Python prototype is tools/switch2_pair_test.py.
 
 mod bt;
+mod kbm;
 mod monitor;
 mod pad;
 mod proto;
@@ -125,6 +130,26 @@ impl Shared {
                 })
                 .collect(),
         )
+    }
+
+    fn kbm_json(&self) -> serde_json::Value {
+        let k = &self.pad.kbm;
+        let (kb, mice) = k.counts();
+        let enabled = k.cfg.lock().unwrap().enabled;
+        serde_json::json!({
+            "enabled": enabled,
+            "captured": k.active(),
+            "released": k.released.load(Ordering::SeqCst),
+            "mouse": if k.mouse_is_gyro(self.pad.button_bits()) { "gyro" } else { "stick" },
+            "focused": k.focused(),
+            "held": k.held(),
+            "layout": kbm::layout()
+                .into_iter()
+                .map(|(keys, codes, what)| serde_json::json!({ "keys": keys, "codes": codes, "does": what }))
+                .collect::<Vec<_>>(),
+            "keyboards": kb,
+            "mice": mice,
+        })
     }
 
     /// The console's player number: show it on the controller's player LEDs.
@@ -256,6 +281,7 @@ fn run() -> anyhow::Result<()> {
     monitor::spawn(dev, link.clone(), stats.clone())?;
     let pad = pad::Pad::new();
     pad::spawn_watcher(pad.clone(), stats.clone());
+    kbm::spawn(pad.clone());
 
     let sh = Arc::new(Shared {
         mgmt,
@@ -279,6 +305,21 @@ fn run() -> anyhow::Result<()> {
     let (tx, rx) = mpsc::channel::<Cmd>();
     spawn_control(&sock_path, sh.clone(), tx.clone())?;
     spawn_wake_on_press(sh.clone());
+    // Capture keyboard and mouse only while they can reach the console.
+    {
+        let sh = sh.clone();
+        std::thread::spawn(move || loop {
+            let k = &sh.pad.kbm;
+            let on = k.cfg.lock().unwrap().enabled
+                && sh.enabled.load(Ordering::SeqCst)
+                && sh.connected.load(Ordering::SeqCst)
+                && k.focused();
+
+            k.eligible.store(on, Ordering::SeqCst);
+            k.update_grab();
+            std::thread::sleep(Duration::from_millis(100));
+        });
+    }
 
     manager(&sh, rx);
 
@@ -525,7 +566,14 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
                     subscribed = true;
                     let (w, sh) = (w.clone(), sh.clone());
                     std::thread::spawn(move || loop {
-                        let line = sh.stats.json(sh.enabled.load(Ordering::SeqCst), sh.bond().is_some(), sh.devices_json());
+                        let mut v: serde_json::Value = serde_json::from_str(&sh.stats.json(
+                            sh.enabled.load(Ordering::SeqCst),
+                            sh.bond().is_some(),
+                            sh.devices_json(),
+                        ))
+                        .unwrap_or_default();
+                        v["kbm"] = sh.kbm_json();
+                        let line = v.to_string();
                         if writeln!(w.lock().unwrap(), "{line}").is_err() {
                             return;
                         }
@@ -539,6 +587,65 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
             "forget" => send(Cmd::Forget),
             "wake" => send(Cmd::Wake),
             "recenter" => sh.pad.recenter(),
+            "kbm" => {
+                let mut c = sh.pad.kbm.cfg.lock().unwrap();
+                if let Some(b) = v["enabled"].as_bool() {
+                    c.enabled = b;
+                }
+                if let Some(m) = v["mouse"].as_str() {
+                    c.mode = match m {
+                        "stick" => kbm::MouseMode::Stick,
+                        "gyro" => kbm::MouseMode::Gyro,
+                        _ => kbm::MouseMode::Hybrid,
+                    };
+                }
+                if let Some(b) = v["aim_button"].as_str().and_then(kbm::button) {
+                    c.aim_button = b;
+                }
+                let f = |k: &str, lo: f64, hi: f64| v[k].as_f64().map(|x| x.clamp(lo, hi) as f32);
+                if let Some(x) = f("stick_max_owed", 0.05, 3.0) {
+                    c.stick_max_owed = x;
+                }
+                if let Some(x) = f("stick_catchup_ms", 1.0, 100.0) {
+                    c.stick_catchup_ms = x;
+                }
+                if let Some(x) = f("stick_sens", 0.01, 5.0) {
+                    c.stick_sens = x;
+                }
+                if let Some(x) = f("stick_deadzone", 0.0, 0.6) {
+                    c.stick_deadzone = x;
+                }
+                if let Some(x) = f("stick_curve", 0.3, 3.0) {
+                    c.stick_curve = x;
+                }
+                if let Some(x) = f("gyro_sens", 0.001, 1.0) {
+                    c.gyro_sens = x;
+                }
+                if let Some(b) = v["invert_y"].as_bool() {
+                    c.invert_y = b;
+                }
+                if let Some(x) = f("stick_smooth_ms", 0.0, 100.0) {
+                    c.stick_smooth_ms = x;
+                }
+                if let Some(x) = f("stick_hold_ms", 0.0, 150.0) {
+                    c.stick_hold_ms = x;
+                }
+                if let Some(x) = f("stick_boost", 0.0, 3.0) {
+                    c.stick_boost = x;
+                }
+                if let Some(x) = f("stick_brake", 0.0, 1.0) {
+                    c.stick_brake = x;
+                }
+            }
+            "focus" => sh.pad.kbm.set_focus(v["focused"].as_bool().unwrap_or(false)),
+            "release" => {
+                sh.pad.kbm.released.store(true, Ordering::SeqCst);
+                sh.pad.kbm.update_grab();
+            }
+            "capture" => {
+                sh.pad.kbm.released.store(false, Ordering::SeqCst);
+                sh.pad.kbm.update_grab();
+            }
             "identify" => {
                 if let Some(d) = sh.pad.dev.lock().unwrap().as_ref() {
                     d.identify();

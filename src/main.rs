@@ -198,8 +198,13 @@ struct App {
     stats: stats::Stats,
     /// Switch 2 controller bridge stats for the performance overlay.
     controller: std::cell::RefCell<controller::ControllerReader>,
-    /// Input ▸ Controllers… window.
-    panel: Option<panel::PanelWindow>,
+    /// Pop-out windows (Controllers, Key map).
+    panels: Vec<panel::PanelWindow>,
+    /// The main window has keyboard focus (keyboard/mouse capture follows it).
+    focused: bool,
+    /// Pointer hidden because keyboard/mouse are captured.
+    kbm_cursor_hidden: bool,
+    last_focus_sent: Option<(bool, std::time::Instant)>,
     /// Last options sent to the bridge service: (client generation, JSON).
     pad_sent: Option<(u64, String)>,
     fb_buf: Vec<(usize, feedback::Feedback)>,
@@ -407,11 +412,28 @@ impl App {
         }
     }
 
-    /// An event for the Controllers window.
-    fn panel_event(&mut self, el: &ActiveEventLoop, ev: WindowEvent) {
+    fn show_panel(&mut self, el: &ActiveEventLoop, kind: panel::PanelKind, show: bool) {
+        if !show {
+            self.panels.retain(|p| p.kind != kind);
+            return;
+        }
+        if let Some(p) = self.panels.iter().find(|p| p.kind == kind) {
+            p.window.focus_window();
+            return;
+        }
+        if let Some(r) = &self.renderer {
+            match panel::PanelWindow::open(kind, el, &self.instance, r.gpu(), r.device()) {
+                Ok(p) => self.panels.push(p),
+                Err(e) => log::warn!("{e:#}"),
+            }
+        }
+    }
+
+    /// An event for a pop-out window.
+    fn panel_event(&mut self, el: &ActiveEventLoop, i: usize, ev: WindowEvent) {
         if matches!(ev, WindowEvent::RedrawRequested) {
             let info = self.input_info();
-            let actions = match (self.panel.as_mut(), self.renderer.as_ref()) {
+            let actions = match (self.panels.get_mut(i), self.renderer.as_ref()) {
                 (Some(p), Some(r)) => p.paint(r.device(), r.queue(), &info),
                 _ => Vec::new(),
             };
@@ -420,12 +442,27 @@ impl App {
             }
             return;
         }
-        let closed = match (self.panel.as_mut(), self.renderer.as_ref()) {
+        let closed = match (self.panels.get_mut(i), self.renderer.as_ref()) {
             (Some(p), Some(r)) => p.on_event(r.device(), &ev),
             _ => false,
         };
         if closed {
-            self.panel = None;
+            self.panels.remove(i);
+        }
+    }
+
+    /// Tell the bridge whether LookinGlass is focused (keyboard/mouse capture
+    /// follows it, like a PC game). Repeated every second as a heartbeat: if
+    /// LookinGlass stops, the service releases the devices.
+    fn send_focus(&mut self, now: bool) {
+        let due = now || self.last_focus_sent.is_none_or(|(f, t)| f != self.focused || t.elapsed().as_secs_f32() > 1.0);
+        if !due {
+            return;
+        }
+        if let Some(c) = self.pad() {
+            if c.send(serde_json::json!({ "cmd": "focus", "focused": self.focused })) {
+                self.last_focus_sent = Some((self.focused, std::time::Instant::now()));
+            }
         }
     }
 
@@ -442,17 +479,58 @@ impl App {
         }
     }
 
-    /// Input menu state: service stats plus this profile's settings.
+    /// Game profile in use (Input ▸ Game).
+    fn game(&self) -> String {
+        self.settings.get::<String>("game").filter(|g| !g.is_empty() && self.games().contains(g)).unwrap_or_else(|| "Default".into())
+    }
+
+    fn games(&self) -> Vec<String> {
+        let mut v = vec!["Default".to_string()];
+        if let Some(list) = self.settings.get::<String>("games") {
+            v.extend(list.split('|').map(str::trim).filter(|g| !g.is_empty() && *g != "Default").map(String::from));
+        }
+        v
+    }
+
+    /// A game-profile setting: this game's, else Default's, else the value an
+    /// older version stored per input profile.
+    fn gget<T: std::str::FromStr>(&self, key: &str) -> Option<T> {
+        let g = self.game();
+        self.settings
+            .get(&format!("g:{g}:{key}"))
+            .or_else(|| self.settings.get(&format!("g:Default:{key}")))
+            .or_else(|| self.pget(key))
+    }
+
+    fn gset(&mut self, key: &str, value: impl ToString) {
+        let g = self.game();
+        self.settings.set(&format!("g:{g}:{key}"), value);
+        self.settings.save();
+    }
+
+    /// Input menu state: service stats plus this game's settings.
     fn input_info(&self) -> overlay::InputInfo {
         let c = self.pad();
         overlay::InputInfo {
             available: c.as_ref().is_some_and(|c| c.available()),
             stats: c.as_ref().and_then(|c| c.stats()),
-            gyro: self.pget("gyro").unwrap_or(true),
-            gyro_gain: self.pget("gyro_gain").unwrap_or(1.0),
-            invert_pitch: self.pget("gyro_invert_pitch").unwrap_or(false),
-            invert_yaw: self.pget("gyro_invert_yaw").unwrap_or(false),
-            swap_ab: self.pget("swap_ab").unwrap_or(false),
+            gyro: self.gget("gyro").unwrap_or(true),
+            gyro_gain: self.gget("gyro_gain").unwrap_or(1.0),
+            invert_pitch: self.gget("gyro_invert_pitch").unwrap_or(false),
+            invert_yaw: self.gget("gyro_invert_yaw").unwrap_or(false),
+            swap_ab: self.gget("swap_ab").unwrap_or(false),
+            game: self.game(),
+            games: self.games(),
+            kbm: self.gget("kbm").unwrap_or(false),
+            mouse_mode: self.gget("mouse_mode").unwrap_or_else(|| "hybrid".into()),
+            aim_button: self.gget("aim_button").unwrap_or_else(|| "ZL".into()),
+            mouse_stick_sens: self.gget("mouse_stick_sens2").unwrap_or(0.25),
+            mouse_deadzone: self.gget("mouse_deadzone").unwrap_or(0.15),
+            mouse_gyro_sens: self.gget("mouse_gyro_sens").unwrap_or(0.05),
+            mouse_invert_y: self.gget("mouse_invert_y").unwrap_or(false),
+            mouse_curve: self.gget("mouse_game_curve").unwrap_or(1.0),
+            mouse_catchup_ms: self.gget("mouse_catchup_ms").unwrap_or(12.0),
+            mouse_max_owed: self.gget("mouse_max_owed").unwrap_or(0.5),
         }
     }
 
@@ -464,22 +542,30 @@ impl App {
             return;
         }
         let i = self.input_info();
-        let v = serde_json::json!({
+        let opts = serde_json::json!({
             "cmd": "options",
             "motion": i.gyro,
             "gyro_gain": i.gyro_gain,
             "invert_pitch": i.invert_pitch,
             "invert_yaw": i.invert_yaw,
             "swap_ab": i.swap_ab,
-        })
-        .to_string();
-        let key = (c.generation(), v.clone());
-        if self.pad_sent.as_ref() != Some(&key) {
-            if let Ok(j) = serde_json::from_str(&v) {
-                if c.send(j) {
-                    self.pad_sent = Some(key);
-                }
-            }
+        });
+        let kbm = serde_json::json!({
+            "cmd": "kbm",
+            "enabled": i.kbm,
+            "mouse": i.mouse_mode,
+            "aim_button": i.aim_button,
+            "stick_sens": i.mouse_stick_sens,
+            "stick_deadzone": i.mouse_deadzone,
+            "gyro_sens": i.mouse_gyro_sens,
+            "invert_y": i.mouse_invert_y,
+            "stick_curve": i.mouse_curve,
+            "stick_catchup_ms": i.mouse_catchup_ms,
+            "stick_max_owed": i.mouse_max_owed,
+        });
+        let key = (c.generation(), format!("{opts}{kbm}"));
+        if self.pad_sent.as_ref() != Some(&key) && c.send(opts) && c.send(kbm) {
+            self.pad_sent = Some(key);
         }
     }
 
@@ -1194,20 +1280,41 @@ impl App {
             InputWake => self.pad_cmd("wake"),
             InputRecenter => self.pad_cmd("recenter"),
             InputIdentify => self.pad_cmd("identify"),
-            SetGyro(v) => self.pset("gyro", v),
-            SetGyroGain(v) => self.pset("gyro_gain", v),
-            SetInvertPitch(v) => self.pset("gyro_invert_pitch", v),
-            SetInvertYaw(v) => self.pset("gyro_invert_yaw", v),
-            SetSwapAb(v) => self.pset("swap_ab", v),
-            ShowControllers(true) => match (&self.panel, &self.renderer) {
-                (Some(p), _) => p.window.focus_window(),
-                (None, Some(r)) => match panel::PanelWindow::open(el, &self.instance, r.gpu(), r.device()) {
-                    Ok(p) => self.panel = Some(p),
-                    Err(e) => log::warn!("{e:#}"),
-                },
-                _ => {}
-            },
-            ShowControllers(false) => self.panel = None,
+            SetGame(k, v) => self.gset(k, v),
+            SelectGame(g) => {
+                self.settings.set("game", &g);
+                self.settings.save();
+            }
+            AddGame(name) => {
+                let name = name.trim().replace(['|', '=', ':'], " ");
+                if !name.is_empty() && !self.games().contains(&name) {
+                    // Start from the current game's settings.
+                    for k in GAME_KEYS {
+                        if let Some(v) = self.gget::<String>(k) {
+                            self.settings.set(&format!("g:{name}:{k}"), v);
+                        }
+                    }
+                    let mut list: Vec<String> = self.games().into_iter().skip(1).collect();
+                    list.push(name.clone());
+                    self.settings.set("games", list.join("|"));
+                }
+                if !name.is_empty() {
+                    self.settings.set("game", &name);
+                }
+                self.settings.save();
+            }
+            RemoveGame => {
+                let cur = self.game();
+                if cur != "Default" {
+                    let list: Vec<String> = self.games().into_iter().skip(1).filter(|g| *g != cur).collect();
+                    self.settings.set("games", list.join("|"));
+                    self.settings.set("game", "Default");
+                    self.settings.save();
+                }
+            }
+            KbmRelease(r) => self.pad_cmd(if r { "release" } else { "capture" }),
+            ShowControllers(v) => self.show_panel(el, panel::PanelKind::Controllers, v),
+            ShowKeyMap(v) => self.show_panel(el, panel::PanelKind::KeyMap, v),
             SetControllerLevel(l) => self.set_overlay_levels(None, Some(l)),
             SetLaunchMode(m) => {
                 self.settings.set("launch_mode", m.as_str());
@@ -1652,8 +1759,12 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
-        if self.panel.as_ref().is_some_and(|p| p.window.id() == id) {
-            return self.panel_event(el, ev);
+        if let Some(i) = self.panels.iter().position(|p| p.window.id() == id) {
+            return self.panel_event(el, i, ev);
+        }
+        if let WindowEvent::Focused(f) = ev {
+            self.focused = f;
+            self.send_focus(true);
         }
         let video_idle = now_ns().saturating_sub(self.last_present_ns) > 100_000_000;
         // `menu_keys`: the open menu is using the keyboard, so our shortcuts
@@ -1810,8 +1921,18 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.pump_feedback();
-        if let Some(p) = self.panel.as_ref().filter(|p| p.due()) {
+        for p in self.panels.iter().filter(|p| p.due()) {
             p.window.request_redraw();
+        }
+        self.send_focus(false);
+        // Keyboard/mouse captured: the desktop doesn't see the mouse, so the
+        // pointer would sit frozen over the game. Hide it while captured.
+        let captured = self.pad().and_then(|c| c.stats()).is_some_and(|s| s.kbm.captured);
+        if captured != self.kbm_cursor_hidden {
+            self.kbm_cursor_hidden = captured;
+            if let Some(w) = self.window() {
+                w.set_cursor_visible(!captured);
+            }
         }
         let now = now_ns();
         if let Some(d) = self.args.duration {
@@ -2079,6 +2200,25 @@ fn summary_path() -> Option<std::path::PathBuf> {
     Some(dir.join("last-run.txt"))
 }
 
+/// Settings that belong to a game profile (copied when adding a game).
+const GAME_KEYS: [&str; 15] = [
+    "gyro",
+    "gyro_gain",
+    "gyro_invert_pitch",
+    "gyro_invert_yaw",
+    "swap_ab",
+    "kbm",
+    "mouse_mode",
+    "aim_button",
+    "mouse_stick_sens2",
+    "mouse_deadzone",
+    "mouse_game_curve",
+    "mouse_catchup_ms",
+    "mouse_max_owed",
+    "mouse_gyro_sens",
+    "mouse_invert_y",
+];
+
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"))
         .format_timestamp_millis()
@@ -2140,7 +2280,10 @@ fn main() -> Result<()> {
         start_rec_after: None,
         stats: stats::Stats::default(),
         controller: std::cell::RefCell::new(controller::ControllerReader::with_service()),
-        panel: None,
+        panels: Vec::new(),
+        focused: true,
+        kbm_cursor_hidden: false,
+        last_focus_sent: None,
         pad_sent: None,
         fb_buf: Vec::new(),
         last_format: None,

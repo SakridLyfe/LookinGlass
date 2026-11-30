@@ -1,8 +1,36 @@
-//! Input ▸ Controllers…: a separate native window (so it can sit beside the
-//! game or on another display), with its own egui and surface on LookinGlass's
-//! GPU device.
+//! Pop-out windows (Input ▸ Controllers…, Keyboard & mouse ▸ Key map…): separate
+//! native windows (so they can sit beside the game or on another display),
+//! each with its own egui and surface on LookinGlass's GPU device.
 
-use crate::overlay::{InputInfo, MenuAction, controllers_ui};
+use crate::overlay::{InputInfo, MenuAction, controllers_ui, keymap_ui};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PanelKind {
+    Controllers,
+    KeyMap,
+}
+
+impl PanelKind {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Controllers => "LookinGlass — Controllers",
+            Self::KeyMap => "LookinGlass — Key map",
+        }
+    }
+    fn size(self) -> (f64, f64) {
+        match self {
+            Self::Controllers => (560.0, 520.0),
+            Self::KeyMap => (440.0, 760.0),
+        }
+    }
+    /// Live refresh interval.
+    fn refresh(self) -> Duration {
+        match self {
+            Self::Controllers => Duration::from_millis(250),
+            Self::KeyMap => Duration::from_millis(50),
+        }
+    }
+}
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,6 +39,7 @@ use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
 pub struct PanelWindow {
+    pub kind: PanelKind,
     pub window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
@@ -19,10 +48,13 @@ pub struct PanelWindow {
     renderer: egui_wgpu::Renderer,
     last_paint: Option<Instant>,
     dirty: bool,
+    /// Sized to fit its contents once (the user can resize after).
+    fitted: bool,
 }
 
 impl PanelWindow {
     pub fn open(
+        kind: PanelKind,
         el: &ActiveEventLoop,
         instance: &wgpu::Instance,
         gpu: &wgpu::Adapter,
@@ -31,8 +63,8 @@ impl PanelWindow {
         let window = Arc::new(
             el.create_window(
                 Window::default_attributes()
-                    .with_title("LookinGlass — Controllers")
-                    .with_inner_size(winit::dpi::LogicalSize::new(560.0, 520.0))
+                    .with_title(kind.title())
+                    .with_inner_size(winit::dpi::LogicalSize::new(kind.size().0, kind.size().1))
                     .with_min_inner_size(winit::dpi::LogicalSize::new(420.0, 360.0)),
             )
             .context("create Controllers window")?,
@@ -67,7 +99,7 @@ impl PanelWindow {
         );
         let renderer = egui_wgpu::Renderer::new(device, format, Default::default());
         window.request_redraw();
-        Ok(Self { window, surface, config, ctx, state, renderer, last_paint: None, dirty: true })
+        Ok(Self { kind, window, surface, config, ctx, state, renderer, last_paint: None, dirty: true, fitted: false })
     }
 
     /// Feed one of this window's events. Returns true when it was closed.
@@ -89,19 +121,57 @@ impl PanelWindow {
 
     /// Repaint if something changed, or every 250 ms for the live status.
     pub fn due(&self) -> bool {
-        self.dirty || self.last_paint.is_none_or(|t| t.elapsed() > Duration::from_millis(250))
+        self.dirty || self.last_paint.is_none_or(|t| t.elapsed() > self.kind.refresh())
+    }
+
+    /// Grow/shrink the window once to fit its contents (no scroll bar),
+    /// within the display's height.
+    fn fit_to(&mut self, content: Option<egui::Vec2>, info: &InputInfo) {
+        let ready = match self.kind {
+            PanelKind::KeyMap => info.stats.as_ref().is_some_and(|s| !s.kbm.layout.is_empty()),
+            PanelKind::Controllers => info.stats.is_some(),
+        };
+        let Some(c) = content.filter(|_| ready && !self.fitted) else { return };
+        self.fitted = true;
+        // Points -> logical pixels (zoom), plus the panel's margins.
+        let zoom = self.ctx.zoom_factor();
+        let margin = 2.0 * 8.0 + 4.0;
+        let (mut w, mut h) = ((c.x + margin) * zoom, (c.y + margin) * zoom);
+        if let Some(m) = self.window.current_monitor() {
+            let sf = m.scale_factor();
+            let (mw, mh) = (m.size().width as f64 / sf, m.size().height as f64 / sf);
+            w = w.min(mw as f32 - 40.0);
+            h = h.min(mh as f32 - 80.0);
+        }
+        let _ = self.window.request_inner_size(winit::dpi::LogicalSize::new(w.max(360.0) as f64, h.max(200.0) as f64));
+        self.dirty = true;
     }
 
     pub fn paint(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, info: &InputInfo) -> Vec<MenuAction> {
         self.dirty = false;
         self.last_paint = Some(Instant::now());
+        // The window may have been resized without a Resized event reaching
+        // us yet (our own fit-to-contents request): match the surface to the
+        // window's real size, or the compositor stretches the old one.
+        let sz = self.window.inner_size();
+        if (sz.width.max(1), sz.height.max(1)) != (self.config.width, self.config.height) {
+            self.config.width = sz.width.max(1);
+            self.config.height = sz.height.max(1);
+            self.surface.configure(device, &self.config);
+        }
         let mut actions = Vec::new();
         let raw = self.state.take_egui_input(&self.window);
+        let mut content = None;
         let out = self.ctx.run_ui(raw, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| controllers_ui(ui, info, &mut actions));
+                let o = egui::ScrollArea::vertical().show(ui, |ui| match self.kind {
+                    PanelKind::Controllers => controllers_ui(ui, info, &mut actions),
+                    PanelKind::KeyMap => keymap_ui(ui, info, &mut actions),
+                });
+                content = Some(o.content_size);
             });
         });
+        self.fit_to(content, info);
         self.state.handle_platform_output(&self.window, out.platform_output);
         if out.viewport_output.values().any(|v| v.repaint_delay.is_zero()) {
             self.dirty = true;

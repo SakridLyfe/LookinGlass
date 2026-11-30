@@ -80,12 +80,39 @@ Modelled on Steam's controller order and DSX:
    Identify, player number from the console, per-profile motion/button
    settings, rumble from the console to the DualSense (command 0x0A
    vibration data).
-3. **Keyboard and mouse.** Grab devices exclusively while sending; mapping
-   editor; mouse as gyro (relative mouse → yaw/pitch rates).
+3. **Keyboard and mouse** (working 2026-11-30: capture that follows
+   LookinGlass focus, Super/Alt+Tab pass-through, game profiles, Key map
+   window, gyro/stick/hybrid mouse). Left: key rebinding per game, and
+   automatic calibration of the stick model from the video.
 4. **Several controllers.** Each emulated Pro Controller needs its own
    Bluetooth identity. Test whether the RTL8761B can run several peripheral
    links with separate (random static) addresses from one adapter; otherwise
    one USB adapter per extra player.
+
+## Phase 3 design (agreed 2026-11-30)
+
+**Game profiles.** Controller settings belong to the game, not the capture
+source, so they live in *game profiles* (Input ▸ Game), separate from
+LookinGlass's input profiles: mouse mode and sensitivities, gyro on/invert/
+sensitivity, button layout, and later key bindings. The Switch never tells a
+controller which game is running, so switching is manual; recognising a game
+from the picture (e.g. its title screen) is a possible later addition.
+
+**Mouse modes** (per game):
+
+- *Right stick*: camera/aim through the stick, distance-preserving: mouse
+  counts become turning owed; each report sends the deflection that delivers
+  it through a model of the game's deadzone and response (XIM's approach).
+- *Gyro*: mouse turns the controller's orientation, 1:1, for games that aim
+  with motion.
+- *Stick, gyro while aiming* (default): stick normally; gyro while the aim
+  button (default ZL, e.g. Zelda's bow) is held, which is how most Switch
+  games use motion aim.
+- A toggle key flips stick and gyro on the fly.
+
+**Capture.** While keyboard and mouse are being sent, the service grabs them
+(EVIOCGRAB) so the desktop doesn't also react. **Right Ctrl** releases them
+and takes them back; Ctrl+Alt+Esc always releases.
 
 ## Keyboard and mouse (phase 3): what works
 

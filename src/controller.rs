@@ -39,6 +39,24 @@ pub struct ControllerStats {
     pub devices: Vec<Device>,
     /// The service predates controller reporting: reinstall it.
     pub outdated: bool,
+    pub kbm: KbmStatus,
+}
+
+/// Keyboard-and-mouse state from the service.
+#[derive(Clone, Debug, Default)]
+pub struct KbmStatus {
+    /// The service supports it (newer than phase 2).
+    pub supported: bool,
+    pub captured: bool,
+    pub released: bool,
+    /// "stick" or "gyro": where the mouse goes right now.
+    pub mouse: String,
+    pub keyboards: u32,
+    pub mice: u32,
+    /// Evdev codes held now (for the Key map window).
+    pub held: Vec<u16>,
+    /// (keys, codes, what it does), from the service.
+    pub layout: Vec<(String, Vec<u16>, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -70,6 +88,29 @@ fn parse_json(line: &str) -> Option<ControllerStats> {
         player: v["player"].as_u64().map(|p| p as u8),
         console: v["console"].as_str().map(String::from),
         outdated: v.get("devices").is_none(),
+        kbm: KbmStatus {
+            supported: v.get("kbm").is_some(),
+            captured: v["kbm"]["captured"].as_bool().unwrap_or(false),
+            released: v["kbm"]["released"].as_bool().unwrap_or(false),
+            mouse: v["kbm"]["mouse"].as_str().unwrap_or("").into(),
+            keyboards: v["kbm"]["keyboards"].as_u64().unwrap_or(0) as u32,
+            mice: v["kbm"]["mice"].as_u64().unwrap_or(0) as u32,
+            held: v["kbm"]["held"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u16).collect()).unwrap_or_default(),
+            layout: v["kbm"]["layout"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|e| {
+                            (
+                                e["keys"].as_str().unwrap_or("").to_string(),
+                                e["codes"].as_array().map(|c| c.iter().filter_map(|x| x.as_u64()).map(|x| x as u16).collect()).unwrap_or_default(),
+                                e["does"].as_str().unwrap_or("").to_string(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        },
         devices: v["devices"]
             .as_array()
             .map(|a| {

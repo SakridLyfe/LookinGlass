@@ -56,13 +56,15 @@ pub enum MenuAction {
     InputWake,
     InputRecenter,
     InputIdentify,
-    SetGyro(bool),
-    SetGyroGain(f32),
-    SetInvertPitch(bool),
-    SetInvertYaw(bool),
-    /// Xbox-style face buttons (A bottom, B right).
-    SetSwapAb(bool),
+    /// Set one game-profile setting (key, value).
+    SetGame(&'static str, String),
+    SelectGame(String),
+    AddGame(String),
+    RemoveGame,
+    /// Keyboard and mouse back to the desktop (true) or to the console.
+    KbmRelease(bool),
     ShowControllers(bool),
+    ShowKeyMap(bool),
     SetVideoDevice(String),
     /// None = match the capture card automatically.
     SetAudioInput(Option<String>),
@@ -101,6 +103,20 @@ pub struct InputInfo {
     pub invert_pitch: bool,
     pub invert_yaw: bool,
     pub swap_ab: bool,
+    /// Game profile in use, and all of them.
+    pub game: String,
+    pub games: Vec<String>,
+    pub kbm: bool,
+    /// "hybrid", "stick" or "gyro".
+    pub mouse_mode: String,
+    pub aim_button: String,
+    pub mouse_stick_sens: f32,
+    pub mouse_deadzone: f32,
+    pub mouse_gyro_sens: f32,
+    pub mouse_invert_y: bool,
+    pub mouse_curve: f32,
+    pub mouse_catchup_ms: f32,
+    pub mouse_max_owed: f32,
 }
 
 impl InputInfo {
@@ -664,6 +680,81 @@ fn speaker_icon(ui: &mut egui::Ui, vol: f32, muted: bool) -> egui::Response {
 
 // ------------------------------------------------------------ controllers panel
 
+/// Stick speed setting (deflection per count/ms) as "full tilt at N counts/ms"
+/// and a rough hand speed at 1600 DPI.
+#[allow(dead_code)]
+fn full_tilt_label(sens: f32) -> String {
+    let counts = 1.0 / sens.max(1e-4);
+    let cm_s = counts * 1000.0 / 1600.0 * 2.54;
+    format!("{counts:.0} counts/ms (~{cm_s:.0} cm/s at 1600 DPI)")
+}
+
+fn response_label(c: f32) -> String {
+    match c {
+        c if (c - 1.0).abs() < 0.01 => "Linear".into(),
+        c if (c - 2.0).abs() < 0.01 => "Squared (2.0)".into(),
+        c => format!("Curved ({c})"),
+    }
+}
+
+#[allow(dead_code)]
+fn amount_label(v: f32) -> String {
+    if v < 0.01 { "Off".into() } else { format!("{:.0}%", v * 100.0) }
+}
+
+#[allow(dead_code)]
+fn smooth_label(ms: f32) -> String {
+    if ms < 0.5 { "Off".into() } else { format!("{ms:.0} ms") }
+}
+
+#[allow(dead_code)]
+fn curve_label(c: f32) -> String {
+    match c {
+        c if (c - 1.0).abs() < 0.01 => "Linear".into(),
+        c if (c - 0.5).abs() < 0.01 => "Square root (0.5)".into(),
+        c if c < 1.0 => format!("Lift slow moves ({c})"),
+        c => format!("Damp slow moves ({c})"),
+    }
+}
+
+/// Input ▸ Keyboard & mouse ▸ Key map…: every binding, lit while held.
+pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, actions: &mut Vec<MenuAction>) {
+    let _ = actions;
+    ui.style_mut().interaction.selectable_labels = false;
+    let st = inp.stats.clone().unwrap_or_default();
+    let k = &st.kbm;
+    let state = if !inp.kbm {
+        "Keyboard & mouse is off for this game (Input ▸ Keyboard & mouse)".to_string()
+    } else if k.captured {
+        format!("Captured · mouse is the {} · Right Ctrl releases", if k.mouse == "gyro" { "gyro" } else { "right stick" })
+    } else if k.released {
+        "Released to the desktop · Right Ctrl or click into LookinGlass to capture".into()
+    } else {
+        "Captured while LookinGlass is focused and sending to a connected console".into()
+    };
+    ui.label(egui::RichText::new(format!("Game: {}", inp.game)).strong());
+    ui.label(egui::RichText::new(state).weak());
+    ui.add_space(6.0);
+    let lit = egui::Color32::from_rgb(74, 222, 128);
+    egui::Grid::new("keymap").num_columns(2).spacing([18.0, 6.0]).striped(true).show(ui, |ui| {
+        for (keys, codes, does) in &k.layout {
+            let held = codes.iter().any(|c| k.held.contains(c))
+                || (keys == "Mouse" && k.captured && k.mouse == "gyro");
+            let key_text = egui::RichText::new(keys).monospace().size(13.0);
+            let key_text = if held { key_text.color(egui::Color32::BLACK).background_color(lit) } else { key_text };
+            ui.label(key_text);
+            let does_text = egui::RichText::new(does).size(13.0);
+            ui.label(if held { does_text.color(lit).strong() } else { does_text });
+            ui.end_row();
+        }
+    });
+    if k.layout.is_empty() {
+        ui.label(egui::RichText::new("Needs the updated bridge service: run ./install.sh --service").weak());
+    }
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("Rebinding comes next.").weak().small());
+}
+
 /// A small button with a painted up/down triangle (the bundled font has no
 /// arrow glyphs).
 fn arrow_button(ui: &mut egui::Ui, up: bool, enabled: bool) -> egui::Response {
@@ -1088,9 +1179,11 @@ impl Menus<'_> {
         }
         ui.label(egui::RichText::new(inp.status()).weak().small());
         ui.separator();
+        self.game_menu(ui);
         if ui.button("Controllers…").clicked() {
             self.act(ui, MenuAction::ShowControllers(true));
         }
+        self.kbm_menu(ui, &st);
         ui.menu_button("Console", |ui| {
             ui.set_min_width(280.0);
             let connected = st.state == "connected" || st.state == "connecting";
@@ -1135,20 +1228,20 @@ impl Menus<'_> {
         ui.menu_button("Motion", |ui| {
             ui.set_min_width(240.0);
             if ui.add(egui::Button::selectable(inp.gyro, "Gyro")).on_hover_text("Send the controller's motion sensors").clicked() {
-                self.act(ui, MenuAction::SetGyro(!inp.gyro));
+                self.act(ui, MenuAction::SetGame("gyro", (!inp.gyro).to_string()));
             }
             ui.add_enabled_ui(inp.gyro, |ui| {
                 if ui.add(egui::Button::selectable(inp.invert_pitch, "Invert vertical")).clicked() {
-                    self.act(ui, MenuAction::SetInvertPitch(!inp.invert_pitch));
+                    self.act(ui, MenuAction::SetGame("gyro_invert_pitch", (!inp.invert_pitch).to_string()));
                 }
                 if ui.add(egui::Button::selectable(inp.invert_yaw, "Invert horizontal")).clicked() {
-                    self.act(ui, MenuAction::SetInvertYaw(!inp.invert_yaw));
+                    self.act(ui, MenuAction::SetGame("gyro_invert_yaw", (!inp.invert_yaw).to_string()));
                 }
                 ui.menu_button(format!("Sensitivity: {:.2}×", inp.gyro_gain), |ui| {
                     for g in [0.5f32, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0] {
                         let label = if g == 1.0 { "1× (real controller)".to_string() } else { format!("{g}×") };
                         if ui.add(egui::Button::selectable((inp.gyro_gain - g).abs() < 0.01, label)).clicked() {
-                            self.act(ui, MenuAction::SetGyroGain(g));
+                            self.act(ui, MenuAction::SetGame("gyro_gain", g.to_string()));
                         }
                     }
                 });
@@ -1160,14 +1253,167 @@ impl Menus<'_> {
         ui.menu_button("Buttons", |ui| {
             ui.set_min_width(300.0);
             if ui.add(egui::Button::selectable(!inp.swap_ab, "Nintendo positions (A right, B bottom)")).clicked() {
-                self.act(ui, MenuAction::SetSwapAb(false));
+                self.act(ui, MenuAction::SetGame("swap_ab", "false".into()));
             }
             if ui.add(egui::Button::selectable(inp.swap_ab, "Xbox-style (A bottom, B right)")).clicked() {
-                self.act(ui, MenuAction::SetSwapAb(true));
+                self.act(ui, MenuAction::SetGame("swap_ab", "true".into()));
             }
         });
         ui.separator();
-        ui.label(egui::RichText::new(format!("Motion and buttons saved for input profile \"{}\"", self.info.profile)).weak().small());
+        ui.label(egui::RichText::new(format!("Controller settings saved for game \"{}\"", inp.game)).weak().small());
+    }
+
+    /// Input ▸ Game: game profiles (controller settings per game).
+    fn game_menu(&mut self, ui: &mut egui::Ui) {
+        let inp = &self.info.input;
+        ui.menu_button(format!("Game: {}", inp.game), |ui| {
+            ui.set_min_width(280.0);
+            ui.label(
+                egui::RichText::new("Keyboard & mouse, motion and button settings follow the game").weak().small(),
+            );
+            for g in &inp.games {
+                if ui.add(egui::Button::selectable(*g == inp.game, g)).clicked() && *g != inp.game {
+                    self.act(ui, MenuAction::SelectGame(g.clone()));
+                }
+            }
+            ui.separator();
+            let id = egui::Id::unique("new-game-name");
+            let mut name: String = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("New game (e.g. Zelda)").desired_width(170.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.button("Add").clicked() || enter) && !name.trim().is_empty() {
+                    self.actions.push(MenuAction::AddGame(name.clone()));
+                    name.clear();
+                    ui.close();
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, name));
+            ui.label(egui::RichText::new("A new game starts from the current game's settings").weak().small());
+            if inp.game != "Default" && ui.button(format!("Remove \"{}\"", inp.game)).clicked() {
+                self.act(ui, MenuAction::RemoveGame);
+            }
+        });
+    }
+
+    /// Input ▸ Keyboard & mouse.
+    fn kbm_menu(&mut self, ui: &mut egui::Ui, st: &crate::controller::ControllerStats) {
+        let inp = &self.info.input;
+        ui.menu_button("Keyboard & mouse", |ui| {
+            ui.set_min_width(320.0);
+            if !st.kbm.supported {
+                ui.label(egui::RichText::new("Needs the updated bridge service: run ./install.sh --service").weak());
+                return;
+            }
+            if ui
+                .add(egui::Button::selectable(inp.kbm, "Use keyboard and mouse"))
+                .on_hover_text("Send this PC's keyboard and mouse as the controller (alongside the controller itself)")
+                .clicked()
+            {
+                self.act(ui, MenuAction::SetGame("kbm", (!inp.kbm).to_string()));
+            }
+            let status = if !inp.kbm {
+                format!("{} keyboard(s), {} mouse/mice found", st.kbm.keyboards, st.kbm.mice)
+            } else if st.kbm.captured {
+                format!("Captured · mouse is the {} · Right Ctrl releases", if st.kbm.mouse == "gyro" { "gyro" } else { "right stick" })
+            } else if st.kbm.released {
+                "Released to the desktop · Right Ctrl takes them back".to_string()
+            } else {
+                "Captured while sending to a connected console".to_string()
+            };
+            ui.label(egui::RichText::new(status).weak().small());
+            if st.kbm.captured && ui.button("Release to the desktop").clicked() {
+                self.act(ui, MenuAction::KbmRelease(true));
+            }
+            if st.kbm.released && ui.button("Capture again").clicked() {
+                self.act(ui, MenuAction::KbmRelease(false));
+            }
+            ui.separator();
+            ui.label(egui::RichText::new("Mouse").weak());
+            for (m, label, tip) in [
+                ("hybrid", "Stick, gyro while aiming", "Right stick normally; gyro while the aim button is held (how most Switch games aim)"),
+                ("stick", "Right stick", "Camera / aim through the right stick"),
+                ("gyro", "Gyro", "The mouse turns the controller, 1:1, for games that aim with motion"),
+            ] {
+                if ui.add(egui::Button::selectable(inp.mouse_mode == m, label)).on_hover_text(tip).clicked() {
+                    self.act(ui, MenuAction::SetGame("mouse_mode", m.into()));
+                }
+            }
+            ui.menu_button(format!("Aim button: {}", inp.aim_button), |ui| {
+                for b in ["ZL", "ZR", "L", "R"] {
+                    if ui.add(egui::Button::selectable(inp.aim_button == b, b)).clicked() {
+                        self.act(ui, MenuAction::SetGame("aim_button", b.into()));
+                    }
+                }
+            });
+            ui.label(egui::RichText::new("Right stick (camera) from the mouse").weak().small());
+            ui.menu_button(format!("Mouse sensitivity: {:.2} s per 1000 counts", inp.mouse_stick_sens), |ui| {
+                ui.label(
+                    egui::RichText::new("How much full-tilt turning 1000 mouse counts buy. The camera turns the whole distance even after fast flicks.")
+                        .weak()
+                        .small(),
+                );
+                for v in [0.1f32, 0.15, 0.25, 0.35, 0.5, 0.75, 1.0] {
+                    if ui.add(egui::Button::selectable((inp.mouse_stick_sens - v).abs() < 0.001, format!("{v} s"))).clicked() {
+                        self.act(ui, MenuAction::SetGame("mouse_stick_sens2", v.to_string()));
+                    }
+                }
+            });
+            ui.menu_button(format!("Game deadzone: {:.0}%", inp.mouse_deadzone * 100.0), |ui| {
+                ui.label(
+                    egui::RichText::new("The game's own stick deadzone. Raise until the smallest mouse movement turns the camera; lower if small movements jump.")
+                        .weak()
+                        .small(),
+                );
+                for v in [0.0f32, 0.05, 0.08, 0.1, 0.12, 0.15, 0.18, 0.2, 0.25, 0.3] {
+                    if ui.add(egui::Button::selectable((inp.mouse_deadzone - v).abs() < 0.001, format!("{:.0}%", v * 100.0))).clicked() {
+                        self.act(ui, MenuAction::SetGame("mouse_deadzone", v.to_string()));
+                    }
+                }
+            });
+            ui.menu_button(format!("Game response: {}", response_label(inp.mouse_curve)), |ui| {
+                ui.label(
+                    egui::RichText::new("How the game turns the stick into camera speed. Raise if slow mouse movement turns too fast compared with fast movement.")
+                        .weak()
+                        .small(),
+                );
+                for v in [1.0f32, 1.3, 1.6, 2.0, 2.5, 3.0] {
+                    if ui.add(egui::Button::selectable((inp.mouse_curve - v).abs() < 0.01, response_label(v))).clicked() {
+                        self.act(ui, MenuAction::SetGame("mouse_game_curve", v.to_string()));
+                    }
+                }
+            });
+            ui.menu_button(format!("Catch-up: {:.0} ms", inp.mouse_catchup_ms), |ui| {
+                ui.label(egui::RichText::new("How quickly owed turning is sent: lower is snappier, higher is smoother").weak().small());
+                for v in [5.0f32, 8.0, 12.0, 20.0, 30.0] {
+                    if ui.add(egui::Button::selectable((inp.mouse_catchup_ms - v).abs() < 0.1, format!("{v:.0} ms"))).clicked() {
+                        self.act(ui, MenuAction::SetGame("mouse_catchup_ms", v.to_string()));
+                    }
+                }
+            });
+            ui.menu_button(format!("Longest catch-up: {:.2} s", inp.mouse_max_owed), |ui| {
+                ui.label(egui::RichText::new("After a very fast flick, keep turning at full tilt for at most this long").weak().small());
+                for v in [0.15f32, 0.25, 0.5, 0.75, 1.0] {
+                    if ui.add(egui::Button::selectable((inp.mouse_max_owed - v).abs() < 0.001, format!("{v} s"))).clicked() {
+                        self.act(ui, MenuAction::SetGame("mouse_max_owed", v.to_string()));
+                    }
+                }
+            });
+            ui.menu_button(format!("Gyro speed: {:.3}°/count", inp.mouse_gyro_sens), |ui| {
+                for v in [0.01f32, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15] {
+                    if ui.add(egui::Button::selectable((inp.mouse_gyro_sens - v).abs() < 0.0001, format!("{v}°"))).clicked() {
+                        self.act(ui, MenuAction::SetGame("mouse_gyro_sens", v.to_string()));
+                    }
+                }
+            });
+            if ui.add(egui::Button::selectable(inp.mouse_invert_y, "Invert mouse vertical")).clicked() {
+                self.act(ui, MenuAction::SetGame("mouse_invert_y", (!inp.mouse_invert_y).to_string()));
+            }
+            ui.separator();
+            if ui.button("Key map…").on_hover_text("A window listing every key, lit while held").clicked() {
+                self.act(ui, MenuAction::ShowKeyMap(true));
+            }
+        });
     }
 
     /// Note under settings that are stored per input profile.
