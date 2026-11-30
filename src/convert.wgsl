@@ -66,19 +66,24 @@ fn srgb_oetf(l: vec3f) -> vec3f {
     return select(hi, lo, l <= vec3f(0.0031308));
 }
 
-// PQ BT.2020 → sRGB BT.709, SDR reference white at 203 nits (BT.2408).
+// Nits shown as SDR white when tonemapping. BT.2408 says 203; 140 matches
+// the card's own (Elgato) HDR→SDR conversion in mid-tones while keeping
+// more highlight detail (measured on a dusk scene: median luma 55 vs 60).
+const SDR_WHITE: f32 = 140.0;
+
+// PQ BT.2020 → sRGB BT.709 at SDR_WHITE.
 // Like BT.2390's EETF: luminance up to a knee (75 % of SDR white) is left
 // untouched; above it, highlights roll off smoothly (C1-continuous) so that
 // 1000 nits lands exactly on SDR white.
 fn tonemap_pq_to_srgb(pq: vec3f) -> vec3f {
-    let lin2020 = pq_to_nits(pq) / 203.0;
+    let lin2020 = pq_to_nits(pq) / SDR_WHITE;
     let r = 1.6605 * lin2020.r - 0.5876 * lin2020.g - 0.0728 * lin2020.b;
     let g = -0.1246 * lin2020.r + 1.1329 * lin2020.g - 0.0083 * lin2020.b;
     let b = -0.0182 * lin2020.r - 0.1006 * lin2020.g + 1.1187 * lin2020.b;
     var c = max(vec3f(r, g, b), vec3f(0.0));
     let lum = dot(c, vec3f(0.2126, 0.7152, 0.0722));
     let knee = 0.75;
-    let wp = 1000.0 / 203.0;
+    let wp = 1000.0 / SDR_WHITE;
     if (lum > knee) {
         let t = (lum - knee) / (1.0 - knee);
         let tw = (wp - knee) / (1.0 - knee);

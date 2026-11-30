@@ -72,7 +72,7 @@ fullscreen.
 | group | contents |
 |---|---|
 | *(right-click, top)* | **Fullscreen ▸** (click: this display · hover: pick a display) · **Windowed ▸** (click: previous size · hover: 480p · SD … 2160p · 4K UHD content sizes) · **Center window** (C) |
-| **View** | the three window commands above (menu bar) · **Performance overlay** (P) · **Menu bar** (Alt) |
+| **View** | the three window commands above (menu bar) · **Performance overlay** (P) · **HDR output** · **Menu bar** (Alt) |
 | **Audio** | **Mute** (M) · **Volume** slider · **Prioritize low latency** / **Force A/V sync** · **Audio buffer** (Standard 5.3 ms · Low 2.7 ms · Lowest 1.3 ms) · **Input ▸** (capture card's audio, automatic · other inputs · no audio) · **Output ▸** (system default · devices) |
 | **Capture** | **Video input ▸** · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) · **Print stats to log** (S) |
 | **Record** | start/stop recording (Alt+F9) · instant replay on/off · save replay (Alt+F10) · open recordings folder. The title shows a red timer while recording. |
@@ -367,26 +367,57 @@ window closes.
 
 ## HDR from the console
 
-When the console outputs HDR (HDR10 / PQ, BT.2020), the sc0710 driver has
-to turn it into SDR, and it has two ways to do that:
+With **View ▸ HDR output** on (default, remembered), an HDR10 console signal
+is shown as **real HDR**:
 
-| driver setting | where | measured (Switch 2, 1440p60 HDR) |
-|---|---|---|
-| `sw_tonemap=1` (driver default) | CPU, per frame | **19 fps** delivered (one frame per 52.5 ms) |
-| `hw_tonemap=1` | the card's own chip (Elgato's Windows "HDR to SDR") | **60.000 fps**, 0.024 ms jitter |
+1. While LookinGlass runs, it switches the sc0710 driver to **HDR10
+   passthrough** (`hw_tonemap=0`, `sw_tonemap=0`). On exit it restores the
+   driver's previous mode, so OBS and recordings get SDR again.
+2. The source is detected as HDR10 (V4L2 colorspace BT.2020, transfer
+   SMPTE 2084, limited range), and the PQ values go straight to an
+   **`Rgb10a2Unorm` swapchain in BT.2100 PQ** (HDR10). KWin presents it in
+   HDR on an HDR output (DP-6). On an SDR output (DP-5) KWin tonemaps it.
+3. Menus and overlays are rendered separately and converted to PQ at SDR
+   reference white (203 nits), so they look normal in HDR.
+4. If the swapchain can't do HDR10, LookinGlass tonemaps on the GPU
+   instead. Luminance up to 75 % of white is left untouched and highlights
+   roll off to 1,000 nits, with white at 140 nits. That matches the card's
+   own converter in mid-tones (median luma 58 vs 60 on the same frame) and
+   keeps more highlight detail.
 
-Use the hardware path:
+Measured with Switch 2 HDR on DP-6 (VRR fullscreen): output HDR10,
+**1.69 ms** capture → screen, 60.000 fps, 2 off-beat frames in 20 s, the
+same as SDR. DP-5 (SDR): KWin tonemaps, 8.6 ms, as before.
+
+**One-time permission.** The driver switches are root-only. Install the
+rule, which gives the `wheel` group write access whenever the module
+loads, and apply it once now:
 
 ```sh
-echo 1 | sudo tee /sys/module/sc0710/parameters/hw_tonemap              # now (applies live)
-echo "options sc0710 hw_tonemap=1" | sudo tee /etc/modprobe.d/sc0710-hdr.conf   # every boot
+sudo install -m644 packaging/99-lookinglass-hdr.rules /etc/udev/rules.d/
+sudo sh -c 'chgrp wheel /sys/module/sc0710/parameters/{hw,sw}_tonemap && chmod g+w /sys/module/sc0710/parameters/{hw,sw}_tonemap'
 ```
 
-LookinGlass then receives normal 8-bit SDR and behaves exactly as with an
-SDR source: VRR fullscreen on DP-6 measured ~1.5 ms capture → screen.
-Showing true HDR on an HDR monitor would mean taking the raw PQ signal
-(`sw_tonemap=0`, `hw_tonemap=0`) and presenting an HDR swapchain. That's a
-possible future feature.
+Without it, View ▸ HDR output explains what's missing and LookinGlass stays
+in SDR.
+
+**Limits.**
+- The driver only delivers 8-bit pixels (BGR24/YUYV), although the card
+  receives 10-bit. The HDR is real (brightness, BT.2020 colour), but smooth
+  gradients can band slightly. 10-bit capture would need new FPGA formats
+  in the driver.
+- Without HDR output (or for OBS/recording), keep the card's hardware
+  tonemap on. The driver's CPU tonemap (its default) only manages
+  **19 fps**:
+
+  | driver setting | where | measured (1440p60 HDR) |
+  |---|---|---|
+  | `sw_tonemap=1` (driver default) | CPU, per frame | 19 fps |
+  | `hw_tonemap=1` | the card's chip (Elgato's Windows "HDR to SDR") | 60.000 fps |
+
+  ```sh
+  echo "options sc0710 hw_tonemap=1" | sudo tee /etc/modprobe.d/sc0710-hdr.conf
+  ```
 
 ## Recording (Linux)
 
