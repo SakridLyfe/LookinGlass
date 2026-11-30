@@ -15,6 +15,9 @@ pub struct Link {
     pub le_handle: Option<u16>,
     /// Send times of ACL packets not yet reported sent, per connection handle.
     tx: HashMap<u16, VecDeque<Instant>>,
+    /// The kernel had no key for the console (bluetoothd restarted and loaded
+    /// its own key list over ours): reload it and re-listen.
+    pub key_lost: bool,
 }
 
 impl Link {
@@ -64,6 +67,11 @@ pub fn spawn(dev: u16, link: Arc<Mutex<Link>>, stats: Arc<Stats>) -> std::io::Re
             let p = &buf[6..n];
             match op {
                 3 if !p.is_empty() => event(p, &link, &stats),
+                // HCI command 0x201B: LE Long Term Key Request Negative Reply.
+                2 if p.len() >= 2 && u16le(p, 0) == 0x201B => {
+                    log::warn!("link: the kernel had no key for the console's encryption request");
+                    link.lock().unwrap().key_lost = true;
+                }
                 4 if p.len() >= 2 => {
                     let h = u16le(p, 0) & 0x0FFF;
                     link.lock().unwrap().tx.entry(h).or_default().push_back(Instant::now());

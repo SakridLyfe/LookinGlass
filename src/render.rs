@@ -88,6 +88,7 @@ struct SourceTextures {
 pub struct Renderer {
     pub window: Arc<Window>,
     surface: wgpu::Surface<'static>,
+    gpu: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -423,6 +424,7 @@ impl Renderer {
         Ok(Renderer {
             window,
             surface,
+            gpu: adapter.clone(),
             device,
             queue,
             config,
@@ -793,6 +795,14 @@ impl Renderer {
     /// exactly this commit).
     pub fn device(&self) -> &wgpu::Device {
         &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    pub fn gpu(&self) -> &wgpu::Adapter {
+        &self.gpu
     }
 
 

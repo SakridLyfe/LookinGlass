@@ -11,7 +11,8 @@
 //!   -> {"cmd":"forget"}
 //!   -> {"cmd":"wake"}                send the wake/connect signal for 10 s
 //!   -> {"cmd":"recenter"}            gyro: current orientation becomes forward
-//!   -> {"cmd":"options","motion":true,"gyro_gain":1.0,"invert_pitch":false,"invert_yaw":false}
+//!   -> {"cmd":"identify"}            rumble and flash the controller
+//!   -> {"cmd":"options","motion":true,"gyro_gain":1.0,"invert_pitch":false,"invert_yaw":false,"swap_ab":false}
 //!   <- {"type":"ok"} / {"type":"error","message":...}
 //!
 //! How it works (no BlueZ GATT, which would put its own services at the low
@@ -105,6 +106,33 @@ impl Shared {
         let _ = std::fs::remove_file(self.bond_path());
         *self.bond.lock().unwrap() = None;
         self.stats.set_console(None);
+    }
+
+    /// Controllers the bridge can read (one for now), for the Controllers panel.
+    fn devices_json(&self) -> serde_json::Value {
+        let d = self.pad.dev.lock().unwrap().clone();
+        serde_json::Value::Array(
+            d.into_iter()
+                .map(|d| {
+                    let bat = d.battery();
+                    serde_json::json!({
+                        "id": if d.uniq.is_empty() { d.path.clone() } else { d.uniq.clone() },
+                        "name": d.name,
+                        "connection": d.connection,
+                        "battery": bat.map(|b| b.0),
+                        "charging": bat.is_some_and(|b| b.1),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// The console's player number: show it on the controller's player LEDs.
+    pub fn set_player(&self, p: Option<u8>) {
+        self.stats.set_player(p);
+        if let Some(d) = self.pad.dev.lock().unwrap().as_ref() {
+            d.set_player_leds(p);
+        }
     }
 
     fn bond(&self) -> Option<Bond> {
@@ -305,6 +333,10 @@ fn manager(sh: &Arc<Shared>, rx: mpsc::Receiver<Cmd>) {
             sh.stats.set_player(None);
             log::info!("disconnected; advertising passively (press a button to reconnect)");
         }
+        if session.is_none() && std::mem::take(&mut sh.link.lock().unwrap().key_lost) {
+            log::info!("reloading the console's key and listening again");
+            listener = None;
+        }
         if listener.is_none() {
             // Our ATT listener must be newer than bluetoothd's to get the console.
             if let Some(b) = sh.bond() {
@@ -396,7 +428,10 @@ fn stop_bridge(sh: &Shared, session: Option<Arc<session::Session>>) {
     sh.stats.set_player(None);
     if sh.ltk_loaded.swap(false, Ordering::SeqCst) {
         log::info!("restarting bluetooth.service to restore the kernel's LE key list");
-        let _ = std::process::Command::new("systemctl").args(["restart", "bluetooth.service"]).status();
+        // --no-block: while systemd is stopping this service it won't stop
+        // bluetooth.service (ordered after it) until we exit, so waiting here
+        // would deadlock.
+        let _ = std::process::Command::new("systemctl").args(["restart", "--no-block", "bluetooth.service"]).status();
         // Let bluetoothd finish starting (it opens its own ATT listener; ours
         // must come after it to receive the console).
         std::thread::sleep(Duration::from_secs(3));
@@ -490,7 +525,7 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
                     subscribed = true;
                     let (w, sh) = (w.clone(), sh.clone());
                     std::thread::spawn(move || loop {
-                        let line = sh.stats.json(sh.enabled.load(Ordering::SeqCst), sh.bond().is_some());
+                        let line = sh.stats.json(sh.enabled.load(Ordering::SeqCst), sh.bond().is_some(), sh.devices_json());
                         if writeln!(w.lock().unwrap(), "{line}").is_err() {
                             return;
                         }
@@ -504,6 +539,11 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
             "forget" => send(Cmd::Forget),
             "wake" => send(Cmd::Wake),
             "recenter" => sh.pad.recenter(),
+            "identify" => {
+                if let Some(d) = sh.pad.dev.lock().unwrap().as_ref() {
+                    d.identify();
+                }
+            }
             "options" => {
                 let d = pad::Options::default();
                 sh.pad.set_options(pad::Options {
@@ -511,6 +551,7 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
                     gyro_gain: v["gyro_gain"].as_f64().map_or(d.gyro_gain, |g| g.clamp(0.1, 10.0) as f32),
                     invert_pitch: v["invert_pitch"].as_bool().unwrap_or(false),
                     invert_yaw: v["invert_yaw"].as_bool().unwrap_or(false),
+                    swap_ab: v["swap_ab"].as_bool().unwrap_or(false),
                 });
             }
             _ => {

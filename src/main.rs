@@ -11,6 +11,7 @@ mod feedback;
 #[cfg(target_os = "linux")]
 mod hdrmode;
 mod overlay;
+mod panel;
 #[cfg(target_os = "linux")]
 mod record;
 mod pacing;
@@ -197,6 +198,10 @@ struct App {
     stats: stats::Stats,
     /// Switch 2 controller bridge stats for the performance overlay.
     controller: std::cell::RefCell<controller::ControllerReader>,
+    /// Input ▸ Controllers… window.
+    panel: Option<panel::PanelWindow>,
+    /// Last options sent to the bridge service: (client generation, JSON).
+    pad_sent: Option<(u64, String)>,
     fb_buf: Vec<(usize, feedback::Feedback)>,
     last_format: Option<FrameFormat>,
     start_ns: u64,
@@ -399,6 +404,82 @@ impl App {
         // Card audio follows the card unless a specific input was chosen.
         if self.settings.get::<String>("audio_input").filter(|v| v != "auto").is_none() {
             self.start_audio();
+        }
+    }
+
+    /// An event for the Controllers window.
+    fn panel_event(&mut self, el: &ActiveEventLoop, ev: WindowEvent) {
+        if matches!(ev, WindowEvent::RedrawRequested) {
+            let info = self.input_info();
+            let actions = match (self.panel.as_mut(), self.renderer.as_ref()) {
+                (Some(p), Some(r)) => p.paint(r.device(), r.queue(), &info),
+                _ => Vec::new(),
+            };
+            for a in actions {
+                self.apply(el, a);
+            }
+            return;
+        }
+        let closed = match (self.panel.as_mut(), self.renderer.as_ref()) {
+            (Some(p), Some(r)) => p.on_event(r.device(), &ev),
+            _ => false,
+        };
+        if closed {
+            self.panel = None;
+        }
+    }
+
+    /// The controller bridge service client, if this build talks to one.
+    fn pad(&self) -> Option<controller::PadClient> {
+        self.controller.borrow().client.clone()
+    }
+
+    fn pad_cmd(&self, cmd: &str) {
+        if let Some(c) = self.pad() {
+            if !c.send(serde_json::json!({ "cmd": cmd })) {
+                log::warn!("controller bridge: '{cmd}' not sent (service not running?)");
+            }
+        }
+    }
+
+    /// Input menu state: service stats plus this profile's settings.
+    fn input_info(&self) -> overlay::InputInfo {
+        let c = self.pad();
+        overlay::InputInfo {
+            available: c.as_ref().is_some_and(|c| c.available()),
+            stats: c.as_ref().and_then(|c| c.stats()),
+            gyro: self.pget("gyro").unwrap_or(true),
+            gyro_gain: self.pget("gyro_gain").unwrap_or(1.0),
+            invert_pitch: self.pget("gyro_invert_pitch").unwrap_or(false),
+            invert_yaw: self.pget("gyro_invert_yaw").unwrap_or(false),
+            swap_ab: self.pget("swap_ab").unwrap_or(false),
+        }
+    }
+
+    /// Send this profile's motion/button settings whenever they change or the
+    /// service (re)connects.
+    fn sync_pad_options(&mut self) {
+        let Some(c) = self.pad() else { return };
+        if !c.available() {
+            return;
+        }
+        let i = self.input_info();
+        let v = serde_json::json!({
+            "cmd": "options",
+            "motion": i.gyro,
+            "gyro_gain": i.gyro_gain,
+            "invert_pitch": i.invert_pitch,
+            "invert_yaw": i.invert_yaw,
+            "swap_ab": i.swap_ab,
+        })
+        .to_string();
+        let key = (c.generation(), v.clone());
+        if self.pad_sent.as_ref() != Some(&key) {
+            if let Ok(j) = serde_json::from_str(&v) {
+                if c.send(j) {
+                    self.pad_sent = Some(key);
+                }
+            }
         }
     }
 
@@ -935,6 +1016,7 @@ impl App {
     fn run_overlay(&mut self, el: &ActiveEventLoop) {
         self.sync_menu_bar();
         self.sync_hdr_output();
+        self.sync_pad_options();
         let (up, sharp) = (self.upscaler(), self.sharpness());
         let shader = (up == render::Upscaler::Shader)
             .then(|| self.pget::<String>("shader_preset"))
@@ -968,6 +1050,7 @@ impl App {
                 .then(|| self.perf_data()),
             perf_level: self.perf_level(),
             controller_level: self.controller_level(),
+            input: self.input_info(),
             devices: self.device_menu(),
             menu_bar: self.menu_bar_shown(),
             hdr_setting: self.hdr_setting(),
@@ -1105,6 +1188,26 @@ impl App {
                 self.set_overlay_levels(Some(next), None);
             }
             SetPerfLevel(l) => self.set_overlay_levels(Some(l), None),
+            InputSend(on) => self.pad_cmd(if on { "enable" } else { "disable" }),
+            InputPair => self.pad_cmd("pair"),
+            InputForget => self.pad_cmd("forget"),
+            InputWake => self.pad_cmd("wake"),
+            InputRecenter => self.pad_cmd("recenter"),
+            InputIdentify => self.pad_cmd("identify"),
+            SetGyro(v) => self.pset("gyro", v),
+            SetGyroGain(v) => self.pset("gyro_gain", v),
+            SetInvertPitch(v) => self.pset("gyro_invert_pitch", v),
+            SetInvertYaw(v) => self.pset("gyro_invert_yaw", v),
+            SetSwapAb(v) => self.pset("swap_ab", v),
+            ShowControllers(true) => match (&self.panel, &self.renderer) {
+                (Some(p), _) => p.window.focus_window(),
+                (None, Some(r)) => match panel::PanelWindow::open(el, &self.instance, r.gpu(), r.device()) {
+                    Ok(p) => self.panel = Some(p),
+                    Err(e) => log::warn!("{e:#}"),
+                },
+                _ => {}
+            },
+            ShowControllers(false) => self.panel = None,
             SetControllerLevel(l) => self.set_overlay_levels(None, Some(l)),
             SetLaunchMode(m) => {
                 self.settings.set("launch_mode", m.as_str());
@@ -1548,7 +1651,10 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, ev: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, ev: WindowEvent) {
+        if self.panel.as_ref().is_some_and(|p| p.window.id() == id) {
+            return self.panel_event(el, ev);
+        }
         let video_idle = now_ns().saturating_sub(self.last_present_ns) > 100_000_000;
         // `menu_keys`: the open menu is using the keyboard, so our shortcuts
         // stay quiet. Everything else (resize, close, ...) is always handled.
@@ -1684,6 +1790,10 @@ impl ApplicationHandler<UserEvent> for App {
                     Key::Character("m") => self.apply(el, overlay::MenuAction::ToggleMute),
                     Key::Character("c") => self.center_window(),
                     Key::Character("p") => self.apply(el, overlay::MenuAction::TogglePerf),
+                    Key::Character("i") if self.mods.control_key() => {
+                        let on = self.pad().and_then(|c| c.stats()).is_some_and(|s| s.enabled);
+                        self.apply(el, overlay::MenuAction::InputSend(!on));
+                    }
                     Key::Named(NamedKey::ArrowUp) => self.nudge_volume(0.05),
                     Key::Named(NamedKey::ArrowDown) => self.nudge_volume(-0.05),
                     Key::Character("r") => {
@@ -1700,6 +1810,9 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.pump_feedback();
+        if let Some(p) = self.panel.as_ref().filter(|p| p.due()) {
+            p.window.request_redraw();
+        }
         let now = now_ns();
         if let Some(d) = self.args.duration {
             if self.start_ns > 0 && now - self.start_ns > (d * 1e9) as u64 {
@@ -1796,6 +1909,7 @@ impl ApplicationHandler<UserEvent> for App {
                     "windowed_restore" => WindowedRestore,
                     "fullscreen" => FullscreenCurrent,
                     "center" => CenterWindow,
+                    "controllers" => ShowControllers(true),
                     n if n.starts_with("profile_add:") => AddProfile(n["profile_add:".len()..].to_string()),
                     n if n.starts_with("profile:") => SelectProfile(n["profile:".len()..].to_string()),
                     "upscaler_fsr" => SetUpscaler(render::Upscaler::Fsr),
@@ -2026,6 +2140,8 @@ fn main() -> Result<()> {
         start_rec_after: None,
         stats: stats::Stats::default(),
         controller: std::cell::RefCell::new(controller::ControllerReader::with_service()),
+        panel: None,
+        pad_sent: None,
         fb_buf: Vec::new(),
         last_format: None,
         start_ns: 0,

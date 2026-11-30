@@ -30,10 +30,24 @@ pub struct ControllerStats {
     /// Service only: bridge switched on, paired, its state ("off", "pairing",
     /// "waiting", "connecting", "connected") and the console's player number.
     pub enabled: bool,
-    #[allow(dead_code)] // for the Input menu (INPUT.md phase 2)
     pub bonded: bool,
     pub state: String,
     pub player: Option<u8>,
+    /// Paired console address.
+    pub console: Option<String>,
+    /// Controllers the bridge can read.
+    pub devices: Vec<Device>,
+    /// The service predates controller reporting: reinstall it.
+    pub outdated: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub connection: String,
+    pub battery: Option<u32>,
+    pub charging: bool,
 }
 
 fn parse_json(line: &str) -> Option<ControllerStats> {
@@ -54,6 +68,22 @@ fn parse_json(line: &str) -> Option<ControllerStats> {
         bonded: v["bonded"].as_bool().unwrap_or(false),
         state: v["state"].as_str().unwrap_or("").to_string(),
         player: v["player"].as_u64().map(|p| p as u8),
+        console: v["console"].as_str().map(String::from),
+        outdated: v.get("devices").is_none(),
+        devices: v["devices"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|d| Device {
+                        id: d["id"].as_str().unwrap_or("").into(),
+                        name: d["name"].as_str().unwrap_or("Controller").into(),
+                        connection: d["connection"].as_str().unwrap_or("").into(),
+                        battery: d["battery"].as_u64().map(|b| b as u32),
+                        charging: d["charging"].as_bool().unwrap_or(false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -63,6 +93,8 @@ fn parse_json(line: &str) -> Option<ControllerStats> {
 pub struct PadClient {
     latest: Arc<Mutex<Option<(Instant, ControllerStats)>>>,
     writer: Arc<Mutex<Option<UnixStream>>>,
+    /// Bumped on every (re)connect, so settings get sent again.
+    generation: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl PadClient {
@@ -77,6 +109,7 @@ impl PadClient {
                     if let Ok(mut w) = s.try_clone() {
                         let _ = writeln!(w, "{}", serde_json::json!({"cmd": "subscribe"}));
                         *me.writer.lock().unwrap() = Some(w);
+                        me.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
                     for line in BufReader::new(s).lines() {
                         let Ok(line) = line else { break };
@@ -93,8 +126,11 @@ impl PadClient {
         c
     }
 
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Whether the service is reachable.
-    #[allow(dead_code)] // for the Input menu (INPUT.md phase 2)
     pub fn available(&self) -> bool {
         self.writer.lock().unwrap().is_some()
     }
@@ -105,7 +141,6 @@ impl PadClient {
     }
 
     /// Send one command object, e.g. json!({"cmd": "enable"}).
-    #[allow(dead_code)] // for the Input menu (INPUT.md phase 2)
     pub fn send(&self, v: serde_json::Value) -> bool {
         let mut g = self.writer.lock().unwrap();
         match g.as_mut() {

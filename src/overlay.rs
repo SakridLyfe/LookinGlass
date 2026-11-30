@@ -48,6 +48,21 @@ pub enum MenuAction {
     TogglePerf,
     SetPerfLevel(OverlayLevel),
     SetControllerLevel(OverlayLevel),
+    /// Input ▸ Send to console (Ctrl+I).
+    InputSend(bool),
+    /// Forget the console and advertise for pairing.
+    InputPair,
+    InputForget,
+    InputWake,
+    InputRecenter,
+    InputIdentify,
+    SetGyro(bool),
+    SetGyroGain(f32),
+    SetInvertPitch(bool),
+    SetInvertYaw(bool),
+    /// Xbox-style face buttons (A bottom, B right).
+    SetSwapAb(bool),
+    ShowControllers(bool),
     SetVideoDevice(String),
     /// None = match the capture card automatically.
     SetAudioInput(Option<String>),
@@ -73,6 +88,37 @@ pub struct DeviceMenu {
     /// None = system default.
     pub audio_out_choice: Option<String>,
     pub card_name: String,
+}
+
+/// Input menu state: the controller bridge service and this profile's settings.
+#[derive(Default)]
+pub struct InputInfo {
+    /// The lookinglass-pad service is reachable.
+    pub available: bool,
+    pub stats: Option<crate::controller::ControllerStats>,
+    pub gyro: bool,
+    pub gyro_gain: f32,
+    pub invert_pitch: bool,
+    pub invert_yaw: bool,
+    pub swap_ab: bool,
+}
+
+impl InputInfo {
+    /// One-line status for the menu.
+    pub fn status(&self) -> String {
+        let Some(s) = &self.stats else { return "Bridge service not responding".into() };
+        match s.state.as_str() {
+            _ if !s.enabled => "Off".into(),
+            "pairing" => "Pairing: on the Switch 2 open Controllers, then Pair New Controllers".into(),
+            "waiting" => "Paired · press a controller button to connect".into(),
+            "connecting" => "Connecting…".into(),
+            "connected" => {
+                let p = s.player.map(|p| format!(" · Player {p}")).unwrap_or_default();
+                format!("Switch 2{p} · {:.0} ms · {}/s", s.link_ms, s.rate)
+            }
+            st => st.to_string(),
+        }
+    }
 }
 
 /// Live data for the performance overlay (oldest sample first).
@@ -211,6 +257,7 @@ pub struct MenuInfo {
     pub perf: Option<PerfData>,
     pub perf_level: OverlayLevel,
     pub controller_level: OverlayLevel,
+    pub input: InputInfo,
     pub devices: DeviceMenu,
     /// Draw the menu bar (enabled and windowed).
     pub menu_bar: bool,
@@ -463,6 +510,7 @@ impl Overlay {
             if let Some(perf) = &info.perf {
                 perf_panel(ui, perf, if info.menu_bar { MENUBAR_H } else { 0.0 });
             }
+
             if self.bar_visible {
                 log::trace!("drawing volume bar ({:?})", info.volume);
                 if let Some((vol, muted)) = info.volume {
@@ -612,6 +660,105 @@ fn speaker_icon(ui: &mut egui::Ui, vol: f32, muted: bool) -> egui::Response {
         }
     }
     resp
+}
+
+// ------------------------------------------------------------ controllers panel
+
+/// A small button with a painted up/down triangle (the bundled font has no
+/// arrow glyphs).
+fn arrow_button(ui: &mut egui::Ui, up: bool, enabled: bool) -> egui::Response {
+    let r = ui.add_enabled(enabled, egui::Button::new("").min_size(egui::vec2(26.0, 22.0)));
+    let c = r.rect.center();
+    let (w, h) = (5.0, 4.0);
+    let pts = if up {
+        vec![egui::pos2(c.x - w, c.y + h), egui::pos2(c.x + w, c.y + h), egui::pos2(c.x, c.y - h)]
+    } else {
+        vec![egui::pos2(c.x - w, c.y - h), egui::pos2(c.x + w, c.y - h), egui::pos2(c.x, c.y + h)]
+    };
+    let color = ui.style().interact(&r).fg_stroke.color;
+    let color = if enabled { color } else { color.gamma_multiply(0.45) };
+    ui.painter().add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+    r
+}
+
+/// Input ▸ Controllers…: player slots like Steam's controller order, drawn in
+/// its own window (panel.rs) so it can sit beside the game.
+pub fn controllers_ui(ui: &mut egui::Ui, inp: &InputInfo, actions: &mut Vec<MenuAction>) {
+    let st = inp.stats.clone().unwrap_or_default();
+    ui.style_mut().interaction.selectable_labels = false;
+    if !inp.available {
+        ui.label(egui::RichText::new("The controller bridge isn't running. Install it once with ./install.sh --service").weak());
+        return;
+    }
+    ui.horizontal(|ui| {
+        if ui.add(egui::Button::selectable(st.enabled, "Send to console")).clicked() {
+            actions.push(MenuAction::InputSend(!st.enabled));
+        }
+        ui.label(egui::RichText::new(inp.status()).weak());
+    });
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new("Player slots").strong());
+    for slot in 1..=4u8 {
+        let dev = st.devices.get(slot as usize - 1);
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .corner_radius(6.0)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(slot.to_string()).size(22.0).strong());
+                    ui.add_space(8.0);
+                    match dev {
+                        Some(d) => {
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new(&d.name).strong());
+                                let mut line = d.connection.clone();
+                                if let Some(b) = d.battery {
+                                    line += &format!(" · battery {b}%{}", if d.charging { " (charging)" } else { "" });
+                                }
+                                ui.label(egui::RichText::new(line).weak().small());
+                                let sending = match (st.enabled, st.state.as_str(), st.player) {
+                                    (false, ..) => "Not sending".to_string(),
+                                    (_, "connected", Some(p)) => format!("Sending · Player {p} on the Switch"),
+                                    (_, "connected", None) => "Sending".to_string(),
+                                    _ => "Waiting for the console".to_string(),
+                                };
+                                ui.label(egui::RichText::new(sending).small());
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Identify").on_hover_text("Rumble and flash this controller").clicked() {
+                                    actions.push(MenuAction::InputIdentify);
+                                }
+                                // Reordering needs a second controller (INPUT.md phase 4).
+                                let tip = "Reorder players (needs more than one controller)";
+                                arrow_button(ui, false, false).on_disabled_hover_text(tip);
+                                arrow_button(ui, true, false).on_disabled_hover_text(tip);
+                            });
+                        }
+                        None if slot == 1 && st.outdated => {
+                            ui.label(
+                                egui::RichText::new("The bridge service is out of date: run ./install.sh --service")
+                                    .color(ui.visuals().warn_fg_color),
+                            );
+                        }
+                        None if slot == 1 => {
+                            ui.label(egui::RichText::new("No controller found: connect a controller to this PC").weak());
+                        }
+                        None => {
+                            ui.label(egui::RichText::new("Empty").weak());
+                        }
+                    }
+                });
+            });
+        ui.add_space(2.0);
+    }
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new("The Switch numbers players in the order controllers connect. More than one controller at a time comes later.")
+            .weak()
+            .small(),
+    );
 }
 
 // ------------------------------------------------------------ perf overlay
@@ -910,8 +1057,117 @@ impl Menus<'_> {
         ui.menu_button("Picture", |ui| self.picture(ui));
         ui.menu_button("Sound", |ui| self.sound(ui));
         ui.menu_button("Source", |ui| self.source(ui));
+        ui.menu_button("Input", |ui| self.input(ui));
         ui.menu_button(self.record_title(), |ui| self.record(ui));
         ui.menu_button("Settings", |ui| self.settings(ui));
+    }
+
+    /// Input: send a controller to the console through the lookinglass-pad service.
+    fn input(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(300.0);
+        let inp = &self.info.input;
+        if !inp.available {
+            ui.label(egui::RichText::new("Controller bridge isn't running").strong());
+            ui.label(
+                egui::RichText::new("Sends a PC controller to the Switch 2 as a Pro Controller. Install it once with:")
+                    .weak()
+                    .small(),
+            );
+            ui.label(egui::RichText::new("./install.sh --service").monospace());
+            ui.label(egui::RichText::new("See INPUT.md in the LookinGlass folder.").weak().small());
+            return;
+        }
+        let st = inp.stats.clone().unwrap_or_default();
+        let on = st.enabled;
+        if ui
+            .add(egui::Button::selectable(on, "Send to console      Ctrl+I"))
+            .on_hover_text("Send the controller to the Switch 2 as a Pro Controller 2 over this PC's Bluetooth")
+            .clicked()
+        {
+            self.act(ui, MenuAction::InputSend(!on));
+        }
+        ui.label(egui::RichText::new(inp.status()).weak().small());
+        ui.separator();
+        if ui.button("Controllers…").clicked() {
+            self.act(ui, MenuAction::ShowControllers(true));
+        }
+        ui.menu_button("Console", |ui| {
+            ui.set_min_width(280.0);
+            let connected = st.state == "connected" || st.state == "connecting";
+            if ui
+                .add_enabled(on && st.bonded && !connected, egui::Button::new("Connect / wake now"))
+                .on_hover_text("Same as pressing a controller button: the Switch connects, and wakes if asleep")
+                .clicked()
+            {
+                self.act(ui, MenuAction::InputWake);
+            }
+            ui.menu_button("Pair new console…", |ui| {
+                ui.set_min_width(300.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Forgets the paired console, then waits for a new pairing. On the Switch 2 open Controllers, then Pair New Controllers.",
+                    )
+                    .small(),
+                );
+                if ui.button("Pair a console").clicked() {
+                    self.act(ui, MenuAction::InputPair);
+                }
+            });
+            ui.add_enabled_ui(st.bonded, |ui| {
+                ui.menu_button("Forget console…", |ui| {
+                    ui.set_min_width(260.0);
+                    ui.label(egui::RichText::new("The console will need to pair again.").small());
+                    if ui.button("Forget").clicked() {
+                        self.act(ui, MenuAction::InputForget);
+                    }
+                });
+            });
+            ui.separator();
+            ui.label(
+                egui::RichText::new(match &st.console {
+                    Some(c) => format!("Paired with {c}"),
+                    None => "Not paired".to_string(),
+                })
+                .weak()
+                .small(),
+            );
+        });
+        ui.menu_button("Motion", |ui| {
+            ui.set_min_width(240.0);
+            if ui.add(egui::Button::selectable(inp.gyro, "Gyro")).on_hover_text("Send the controller's motion sensors").clicked() {
+                self.act(ui, MenuAction::SetGyro(!inp.gyro));
+            }
+            ui.add_enabled_ui(inp.gyro, |ui| {
+                if ui.add(egui::Button::selectable(inp.invert_pitch, "Invert vertical")).clicked() {
+                    self.act(ui, MenuAction::SetInvertPitch(!inp.invert_pitch));
+                }
+                if ui.add(egui::Button::selectable(inp.invert_yaw, "Invert horizontal")).clicked() {
+                    self.act(ui, MenuAction::SetInvertYaw(!inp.invert_yaw));
+                }
+                ui.menu_button(format!("Sensitivity: {:.2}×", inp.gyro_gain), |ui| {
+                    for g in [0.5f32, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0] {
+                        let label = if g == 1.0 { "1× (real controller)".to_string() } else { format!("{g}×") };
+                        if ui.add(egui::Button::selectable((inp.gyro_gain - g).abs() < 0.01, label)).clicked() {
+                            self.act(ui, MenuAction::SetGyroGain(g));
+                        }
+                    }
+                });
+                if ui.button("Recenter").on_hover_text("The controller's current direction becomes forward").clicked() {
+                    self.act(ui, MenuAction::InputRecenter);
+                }
+            });
+        });
+        ui.menu_button("Buttons", |ui| {
+            ui.set_min_width(300.0);
+            if ui.add(egui::Button::selectable(!inp.swap_ab, "Nintendo positions (A right, B bottom)")).clicked() {
+                self.act(ui, MenuAction::SetSwapAb(false));
+            }
+            if ui.add(egui::Button::selectable(inp.swap_ab, "Xbox-style (A bottom, B right)")).clicked() {
+                self.act(ui, MenuAction::SetSwapAb(true));
+            }
+        });
+        ui.separator();
+        ui.label(egui::RichText::new(format!("Motion and buttons saved for input profile \"{}\"", self.info.profile)).weak().small());
     }
 
     /// Note under settings that are stored per input profile.

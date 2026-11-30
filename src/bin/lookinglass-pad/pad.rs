@@ -23,12 +23,106 @@ pub struct Options {
     pub gyro_gain: f32,
     pub invert_pitch: bool,
     pub invert_yaw: bool,
+    /// Xbox-style faces: bottom = A, right = B, left = X, top = Y (default:
+    /// Nintendo positions, right = A, bottom = B, top = X, left = Y).
+    pub swap_ab: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { motion: true, gyro_gain: 1.0, invert_pitch: false, invert_yaw: false }
+        Self { motion: true, gyro_gain: 1.0, invert_pitch: false, invert_yaw: false, swap_ab: false }
     }
+}
+
+/// The physical controller being read.
+#[derive(Clone, Debug, Default)]
+pub struct DevInfo {
+    pub name: String,
+    /// evdev node of the buttons/sticks.
+    pub path: String,
+    /// The kernel input device ("input182"): prefix of its LED names.
+    pub input: String,
+    /// Bluetooth address / serial.
+    pub uniq: String,
+    pub connection: String,
+}
+
+impl DevInfo {
+    /// (percent, charging) from the DualSense's power supply.
+    pub fn battery(&self) -> Option<(u32, bool)> {
+        let dir = format!("/sys/class/power_supply/ps-controller-battery-{}", self.uniq.to_lowercase());
+        let cap = std::fs::read_to_string(format!("{dir}/capacity")).ok()?.trim().parse().ok()?;
+        let st = std::fs::read_to_string(format!("{dir}/status")).unwrap_or_default();
+        Some((cap, st.trim() == "Charging"))
+    }
+
+    fn led(&self, name: &str, file: &str, v: &str) {
+        let _ = std::fs::write(format!("/sys/class/leds/{}:{name}/{file}", self.input), v);
+    }
+
+    /// Light the player LEDs the way a PlayStation numbers players
+    /// (1: centre; 2: two inner; 3: centre and outer; 4: all but centre).
+    pub fn set_player_leds(&self, player: Option<u8>) {
+        let on: &[u8] = match player {
+            Some(1) => &[3],
+            Some(2) => &[2, 4],
+            Some(3) => &[1, 3, 5],
+            Some(4) => &[1, 2, 4, 5],
+            Some(_) => &[1, 2, 3, 4, 5],
+            None => &[],
+        };
+        for i in 1..=5u8 {
+            self.led(&format!("white:player-{i}"), "brightness", if on.contains(&i) { "1" } else { "0" });
+        }
+    }
+
+    /// Identify: two short rumbles and a light-bar flash.
+    pub fn identify(&self) {
+        let d = self.clone();
+        std::thread::spawn(move || {
+            let bar = |f: &str| std::fs::read_to_string(format!("/sys/class/leds/{}:rgb:indicator/{f}", d.input)).ok();
+            let (old_i, old_b) = (bar("multi_intensity"), bar("brightness"));
+            for _ in 0..2 {
+                d.led("rgb:indicator", "multi_intensity", "255 255 255");
+                d.led("rgb:indicator", "brightness", "255");
+                let _ = rumble(&d.path, Duration::from_millis(250));
+                d.led("rgb:indicator", "brightness", "0");
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            if let Some(v) = old_i {
+                d.led("rgb:indicator", "multi_intensity", v.trim());
+            }
+            d.led("rgb:indicator", "brightness", old_b.as_deref().map_or("255", str::trim));
+        });
+    }
+}
+
+/// One rumble through evdev force feedback (blocks for `len`).
+fn rumble(path: &str, len: Duration) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+    // struct ff_effect (48 bytes on 64-bit): type, id, direction, trigger,
+    // replay {length, delay}, then the union at offset 16 (rumble: strong, weak).
+    let mut e = [0u8; 48];
+    e[0..2].copy_from_slice(&0x50u16.to_ne_bytes()); // FF_RUMBLE
+    e[2..4].copy_from_slice(&(-1i16).to_ne_bytes()); // new effect
+    e[10..12].copy_from_slice(&(len.as_millis() as u16).to_ne_bytes());
+    e[16..18].copy_from_slice(&0xC000u16.to_ne_bytes());
+    e[18..20].copy_from_slice(&0xC000u16.to_ne_bytes());
+    let r = unsafe { libc::ioctl(f.as_raw_fd(), 0x4030_4580u64 as _, e.as_mut_ptr()) }; // EVIOCSFF
+    if r < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let id = i16::from_ne_bytes([e[2], e[3]]);
+    let mut ev = [0u8; 24];
+    ev[16..18].copy_from_slice(&0x15u16.to_ne_bytes()); // EV_FF
+    ev[18..20].copy_from_slice(&(id as u16).to_ne_bytes());
+    ev[20..24].copy_from_slice(&1i32.to_ne_bytes());
+    f.write_all(&ev)?;
+    std::thread::sleep(len);
+    unsafe { libc::ioctl(f.as_raw_fd(), 0x4004_4581u64 as _, id as libc::c_int) }; // EVIOCRMFF
+    Ok(())
 }
 
 pub struct State {
@@ -66,6 +160,8 @@ pub struct Pad {
     pub changes: Mutex<u64>,
     /// Button-down count (wake trigger).
     pub pressed: Mutex<u64>,
+    /// The controller being read, if any.
+    pub dev: Mutex<Option<DevInfo>>,
 }
 
 impl Pad {
@@ -97,6 +193,7 @@ impl Pad {
             changed: Condvar::new(),
             changes: Mutex::new(0),
             pressed: Mutex::new(0),
+            dev: Mutex::new(None),
         })
     }
 
@@ -167,6 +264,17 @@ fn button(code: u16) -> Option<(usize, u8)> {
 }
 const TOUCHPAD_CLICK: u16 = 272; // -> Capture
 
+/// Xbox-style faces: south <-> east, west <-> north.
+fn swap_face(code: u16) -> u16 {
+    match code {
+        304 => 305,
+        305 => 304,
+        307 => 308,
+        308 => 307,
+        c => c,
+    }
+}
+
 fn now_wall() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
@@ -180,6 +288,7 @@ impl Pad {
                 s.press_t = Some(ts);
             }
             if typ == 1 {
+                let code = if s.opts.swap_ab && !touchpad { swap_face(code) } else { code };
                 let bit = if touchpad { (code == TOUCHPAD_CLICK).then_some((4, 0x02)) } else { button(code) };
                 if let Some((byte, mask)) = bit {
                     if val != 0 {
@@ -472,8 +581,17 @@ pub fn spawn_watcher(pad: Arc<Pad>, stats: Arc<Stats>) {
                     }
                     if kind == Kind::Pad {
                         let ev = std::path::Path::new(&path).file_name().unwrap().to_string_lossy().into_owned();
-                        let phys = std::fs::read_to_string(format!("/sys/class/input/{ev}/device/phys")).unwrap_or_default();
-                        stats.set_input(if phys.starts_with("usb") { "USB" } else { "Bluetooth" });
+                        let sys = format!("/sys/class/input/{ev}/device");
+                        let phys = std::fs::read_to_string(format!("{sys}/phys")).unwrap_or_default();
+                        let connection = if phys.starts_with("usb") { "USB" } else { "Bluetooth" };
+                        stats.set_input(connection);
+                        let input = std::fs::canonicalize(&sys)
+                            .ok()
+                            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                            .unwrap_or_default();
+                        let uniq = std::fs::read_to_string(format!("{sys}/uniq")).unwrap_or_default().trim().to_string();
+                        *pad.dev.lock().unwrap() =
+                            Some(DevInfo { name: name.clone(), path: path.clone(), input, uniq, connection: connection.into() });
                     }
                     log::info!("input: {name} ({path})");
                     let (pad, stats, p2) = (pad.clone(), stats.clone(), path.clone());
@@ -482,6 +600,7 @@ pub fn spawn_watcher(pad: Arc<Pad>, stats: Arc<Stats>) {
                         log::info!("input: {p2} closed");
                         if kind == Kind::Pad {
                             stats.set_input("none");
+                            *pad.dev.lock().unwrap() = None;
                         }
                         pad.reset();
                     });

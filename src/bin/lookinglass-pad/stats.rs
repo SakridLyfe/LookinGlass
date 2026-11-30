@@ -66,7 +66,7 @@ impl Stats {
     }
 
     /// One JSON line: {"type":"stats", ...}.
-    pub fn json(&self, enabled: bool, bonded: bool) -> String {
+    pub fn json(&self, enabled: bool, bonded: bool, devices: serde_json::Value) -> String {
         let mut s = self.0.lock().unwrap();
         let now = Instant::now();
         while s.sent.front().is_some_and(|t| now.duration_since(*t).as_secs_f32() > 1.0) {
@@ -87,6 +87,7 @@ impl Stats {
             "mode": "single",
             "input": if s.input.is_empty() { "none" } else { s.input.as_str() },
             "adapter": s.adapter.iter().map(|v| (*v as f64 * 100.0).round() / 100.0).collect::<Vec<_>>(),
+            "devices": devices,
             "wait": s.wait.iter().map(|v| (*v as f64 * 100.0).round() / 100.0).collect::<Vec<_>>(),
         })
         .to_string()

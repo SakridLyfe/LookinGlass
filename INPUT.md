@@ -75,7 +75,8 @@ Modelled on Steam's controller order and DSX:
    socket API, systemd unit and install step. Same behaviour as the script:
    single-packet reports, ≤1 in flight, wake on press, 30-byte motion
    carrier, bond file. LookinGlass overlay reads stats from the socket.
-2. **Menu + single controller.** Input menu, Controllers panel with one slot,
+2. **Menu + single controller** (done 2026-11-30, except rumble from the console:
+   its vibration format is only partly decoded). Input menu, Controllers panel with one slot,
    Identify, player number from the console, per-profile motion/button
    settings, rumble from the console to the DualSense (command 0x0A
    vibration data).

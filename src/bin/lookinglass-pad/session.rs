@@ -343,7 +343,7 @@ impl Session {
                 if player.is_some() {
                     log::info!("console set player {player:?}");
                 }
-                self.sh.stats.set_player(player);
+                self.sh.set_player(player);
                 r(&[]);
             }
             _ => r(&[]),
