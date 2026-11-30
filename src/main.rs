@@ -154,6 +154,8 @@ struct App {
     feedback: Option<feedback::PresentFeedback>,
     feedback_desc: String,
     pacer: pacing::Pacer,
+    /// (fullscreen, monitor) the pacer last learned on.
+    pacer_state: Option<(bool, Option<String>)>,
     stats: stats::Stats,
     fb_buf: Vec<(usize, feedback::Feedback)>,
     last_format: Option<FrameFormat>,
@@ -1024,6 +1026,13 @@ impl ApplicationHandler<UserEvent> for App {
                     );
                     r.resize(sz.width, sz.height);
                     r.window.request_redraw();
+                    // Fullscreen on/off or another display: VRR and the
+                    // refresh grid may differ, so the pacer relearns.
+                    let state = (r.window.fullscreen().is_some(), r.window.current_monitor().and_then(|m| m.name()));
+                    if self.pacer_state.as_ref() != Some(&state) {
+                        self.pacer_state = Some(state);
+                        self.pacer.reset();
+                    }
                     if r.window.fullscreen().is_none() && self.pending_fullscreen.is_some() {
                         self.finish_fullscreen_move();
                     } else if r.window.fullscreen().is_none() {
@@ -1403,6 +1412,7 @@ fn main() -> Result<()> {
         feedback: None,
         feedback_desc: String::new(),
         pacer: pacing::Pacer::new(false),
+        pacer_state: None,
         stats: stats::Stats::default(),
         fb_buf: Vec::new(),
         last_format: None,

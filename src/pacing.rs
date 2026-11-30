@@ -45,6 +45,10 @@ pub struct Pacer {
     /// as they arrive, the grid (and any deadline learned from it) is
     /// meaningless, and pacing must stay off.
     on_grid: VecDeque<bool>,
+    /// VRR seen on this output/mode: stays set until `reset` (fullscreen
+    /// toggled, refresh changed). A VRR flip can occasionally land on the
+    /// grid, so a rolling vote alone would let pacing switch back on.
+    vrr_latched: bool,
     pub held: u64,
     pub held_ns: u64,
     pub switches: u64,
@@ -80,8 +84,15 @@ impl Pacer {
     /// Confirmed fixed-refresh output: enough recent scanouts, nearly all on
     /// the vblank grid.
     pub fn fixed_grid(&self) -> bool {
-        self.on_grid.len() >= GRID_WINDOW / 2
-            && self.on_grid.iter().filter(|&&g| !g).count() * 20 < self.on_grid.len()
+        !self.vrr_latched
+            && self.on_grid.len() >= GRID_WINDOW / 2
+            && self.on_grid.iter().filter(|&&g| !g).count() * 50 < self.on_grid.len()
+    }
+
+    /// Forget everything learned (call when the output or its mode changes).
+    pub fn reset(&mut self) {
+        let (enabled, held, held_ns, switches) = (self.enabled, self.held, self.held_ns, self.switches);
+        *self = Pacer { enabled, held, held_ns, switches, ..Default::default() };
     }
 
     /// Short state for the performance overlay.
@@ -96,7 +107,7 @@ impl Pacer {
     }
 
     pub fn vrr_like(&self) -> bool {
-        self.on_grid.len() >= GRID_WINDOW / 2 && !self.fixed_grid()
+        self.vrr_latched
     }
 
     /// Decide how long to hold a present that is about to happen at `now`.
@@ -133,6 +144,9 @@ impl Pacer {
             return;
         }
         self.anchor = Some(t_shown);
+        if self.refresh != 0 && self.refresh != refresh_ns as u64 {
+            self.reset();
+        }
         self.refresh = refresh_ns as u64;
         if d_ms.is_nan() {
             return;
@@ -141,6 +155,17 @@ impl Pacer {
         self.on_grid.push_back(latency + EARLY_TOLERANCE_MS >= d_ms as f64);
         if self.on_grid.len() > GRID_WINDOW {
             self.on_grid.pop_front();
+        }
+        // A fixed-refresh display never shows a frame before the next vblank;
+        // if ≥10 % of recent frames did, this is VRR. Latch it.
+        let early = self.on_grid.iter().filter(|&&g| !g).count();
+        if !self.vrr_latched && self.on_grid.len() >= 30 && early * 10 >= self.on_grid.len() {
+            self.vrr_latched = true;
+            self.late = false;
+            self.hist.clear();
+            if self.deadline.take().is_some() || self.held > 0 {
+                log::info!("pacing: VRR detected; pacing off for this output");
+            }
         }
         if !self.fixed_grid() {
             // VRR (or not yet confirmed): nothing to learn.

@@ -312,6 +312,29 @@ window closes.
   independently of video. That fixed a looping-audio artefact with the old
   loopback, and it's harmless with in-app audio.
 
+## HDR from the console
+
+When the console outputs HDR (HDR10 / PQ, BT.2020), the sc0710 driver has
+to turn it into SDR, and it has two ways to do that:
+
+| driver setting | where | measured (Switch 2, 1440p60 HDR) |
+|---|---|---|
+| `sw_tonemap=1` (driver default) | CPU, per frame | **19 fps** delivered (one frame per 52.5 ms) |
+| `hw_tonemap=1` | the card's own chip (Elgato's Windows "HDR to SDR") | **60.000 fps**, 0.024 ms jitter |
+
+Use the hardware path:
+
+```sh
+echo 1 | sudo tee /sys/module/sc0710/parameters/hw_tonemap              # now (applies live)
+echo "options sc0710 hw_tonemap=1" | sudo tee /etc/modprobe.d/sc0710-hdr.conf   # every boot
+```
+
+LookinGlass then receives normal 8-bit SDR and behaves exactly as with an
+SDR source: VRR fullscreen on DP-6 measured ~1.5 ms capture → screen.
+Showing true HDR on an HDR monitor would mean taking the raw PQ signal
+(`sw_tonemap=0`, `hw_tonemap=0`) and presenting an HDR swapchain. That's a
+possible future feature.
+
 ## Recording (Linux)
 
 LookinGlass records with
