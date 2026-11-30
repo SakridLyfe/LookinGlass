@@ -51,7 +51,7 @@ lookinglass [options]
 right-click: menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
 audio: mouse wheel or Up/Down = volume, M = mute (volume bar: hover the bottom centre)
 recording (right-click > Recording): Alt+F9 start/stop recording, Alt+F10 save replay
-keys: P performance overlay, C centre window, F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
+keys: Alt menu bar, P performance overlay, C centre window, F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
 
 struct Args {
     /// Capture device from the command line (overrides Settings).
@@ -154,6 +154,8 @@ struct App {
     feedback: Option<feedback::PresentFeedback>,
     feedback_desc: String,
     pacer: pacing::Pacer,
+    /// Alt pressed with no other key since: releasing it toggles the menu bar.
+    alt_alone: bool,
     /// (fullscreen, monitor) the pacer last learned on.
     pacer_state: Option<(bool, Option<String>)>,
     stats: stats::Stats,
@@ -438,6 +440,54 @@ impl App {
         overlay::PerfData { latency, app, interval, nominal, rows }
     }
 
+    fn menu_bar_setting(&self) -> bool {
+        self.settings.get::<bool>("menu_bar").unwrap_or(false)
+    }
+
+    /// Menu bar visible now: enabled, and the window isn't fullscreen.
+    fn menu_bar_shown(&self) -> bool {
+        self.menu_bar_setting() && self.window().is_some_and(|w| w.fullscreen().is_none())
+    }
+
+    /// Physical px the menu bar takes when shown.
+    fn menu_bar_px(&self) -> u32 {
+        self.overlay.as_ref().map_or(0, |o| o.menu_bar_px())
+    }
+
+    /// Keep the overlay and the renderer's reserved top rows in step with
+    /// the menu bar's visibility.
+    fn sync_menu_bar(&mut self) {
+        let shown = self.menu_bar_shown();
+        let px = if shown { self.menu_bar_px() } else { 0 };
+        if let Some(o) = self.overlay.as_mut() {
+            o.set_menubar_visible(shown);
+        }
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_top_inset(px);
+        }
+    }
+
+    /// Toggle the menu bar, keeping the picture's size in windowed mode
+    /// (the window grows or shrinks by the bar's height).
+    fn toggle_menu_bar(&mut self) {
+        let was = self.menu_bar_shown();
+        let on = !self.menu_bar_setting();
+        self.settings.set("menu_bar", on);
+        self.settings.save();
+        let now = self.menu_bar_shown();
+        if was != now {
+            if let Some(w) = self.window() {
+                let sz = w.inner_size();
+                let px = self.menu_bar_px();
+                let h = if now { sz.height + px } else { sz.height.saturating_sub(px) };
+                self.pending_size = Some(PhysicalSize::new(sz.width, h));
+                self.request_size(PhysicalSize::new(sz.width, h));
+            }
+        }
+        self.sync_menu_bar();
+        log::info!("menu bar {}", if on { "on" } else { "off" });
+    }
+
     fn launch_mode(&self) -> overlay::LaunchMode {
         self.settings
             .get::<String>("launch_mode")
@@ -560,6 +610,7 @@ impl App {
 
     /// Run the menu UI if it has input or is open, and apply what was picked.
     fn run_overlay(&mut self, el: &ActiveEventLoop) {
+        self.sync_menu_bar();
         let Some(w) = self.window() else { return };
         if !self.overlay.as_ref().is_some_and(|o| o.wants_frame()) {
             return;
@@ -568,7 +619,7 @@ impl App {
         let info = overlay::MenuInfo {
             fullscreen: w.fullscreen().is_some(),
             source: self.last_format.map(|f| (f.width, f.height)),
-            window_inner: (sz.width, sz.height),
+            window_inner: (sz.width, sz.height.saturating_sub(if self.menu_bar_shown() { self.menu_bar_px() } else { 0 })),
             pixel: self.last_format.map(|f| f.pixel),
             rec: self.rec_status(),
             rec_pending: self.pending_rec.is_some(),
@@ -577,6 +628,8 @@ impl App {
             launch_mode: self.launch_mode(),
             perf: self.settings.get::<bool>("perf_overlay").unwrap_or(false).then(|| self.perf_data()),
             devices: self.device_menu(),
+            menu_bar: self.menu_bar_shown(),
+            menu_bar_setting: self.menu_bar_setting(),
             main_display: main_display_name(),
             audio_note: self.audio_note.clone(),
         };
@@ -596,7 +649,9 @@ impl App {
             FullscreenOn(i) => self.enter_fullscreen(w.available_monitors().nth(i)),
             WindowedRestore => self.leave_fullscreen(self.windowed_size),
             WindowedContent(cw, ch) => {
-                let sz = PhysicalSize::new(cw, ch);
+                // Content size: add the menu bar's rows if it will be shown.
+                let bar = if self.menu_bar_setting() { self.menu_bar_px() } else { 0 };
+                let sz = PhysicalSize::new(cw, ch + bar);
                 self.windowed_size = Some(sz);
                 self.leave_fullscreen(Some(sz));
             }
@@ -623,6 +678,7 @@ impl App {
             }
             SetVolume(v) => self.set_volume(v),
             CenterWindow => self.center_window(),
+            ToggleMenuBar => self.toggle_menu_bar(),
             SetVideoDevice(path) => {
                 self.settings.set("video_device", &path);
                 self.settings.save();
@@ -780,6 +836,17 @@ impl App {
             monitor.as_ref().and_then(|m| m.name()),
             self.launch_mode()
         );
+        // The menu bar (if enabled) sits above the picture in windowed mode.
+        // Its height depends on the UI scale; 24 pt × 1.25 zoom × 1.0 here,
+        // corrected after creation via sync_menu_bar/toggle sizing.
+        // Sizes are saved as picture sizes, so add the bar back here.
+        let size = if !fullscreen && self.menu_bar_setting() {
+            let scale = monitor.as_ref().or(el.primary_monitor().as_ref()).map_or(1.0, |m| m.scale_factor() as f32);
+            let px = (overlay::MENUBAR_H * 1.25 * scale).round() as u32;
+            PhysicalSize::new(size.width, size.height + px)
+        } else {
+            size
+        };
         attrs = attrs.with_inner_size(size);
         if fullscreen {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(monitor)));
@@ -1013,6 +1080,14 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
+        if let WindowEvent::KeyboardInput { event, .. } = &ev {
+            if event.state == ElementState::Pressed && !matches!(event.logical_key, Key::Named(NamedKey::Alt)) {
+                self.alt_alone = false;
+            }
+        }
+        if let WindowEvent::MouseInput { .. } = &ev {
+            self.alt_alone = false;
+        }
         match ev {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(sz) => {
@@ -1070,6 +1145,20 @@ impl ApplicationHandler<UserEvent> for App {
                 self.update_bar();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            // A lone Alt press-and-release toggles the menu bar (any other key
+            // in between, e.g. Alt+F9, cancels it).
+            WindowEvent::KeyboardInput { event, .. }
+                if matches!(event.logical_key, Key::Named(NamedKey::Alt)) && !menu_keys =>
+            {
+                match event.state {
+                    ElementState::Pressed if !event.repeat => self.alt_alone = true,
+                    ElementState::Released if self.alt_alone => {
+                        self.alt_alone = false;
+                        self.toggle_menu_bar();
+                    }
+                    _ => {}
+                }
+            }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Right, .. } => {
                 self.refresh_device_lists();
             }
@@ -1221,6 +1310,7 @@ impl ApplicationHandler<UserEvent> for App {
                     "windowed_restore" => WindowedRestore,
                     "fullscreen" => FullscreenCurrent,
                     "center" => CenterWindow,
+                    "menubar" => ToggleMenuBar,
                     "audio_off" => AudioOff,
                     "audio_auto" => SetAudioInput(None),
                     "audio_out_default" => SetAudioOutput(None),
@@ -1274,8 +1364,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.settings.set("last_monitor", name);
             }
             if let Some(sz) = self.windowed_size {
+                // Save the picture size (without the menu bar's rows).
+                let bar = if self.menu_bar_setting() { self.menu_bar_px() } else { 0 };
                 self.settings.set("last_window_w", sz.width);
-                self.settings.set("last_window_h", sz.height);
+                self.settings.set("last_window_h", sz.height.saturating_sub(bar));
             }
             self.settings_dirty_ns = Some(0);
         }
@@ -1413,6 +1505,7 @@ fn main() -> Result<()> {
         feedback_desc: String::new(),
         pacer: pacing::Pacer::new(false),
         pacer_state: None,
+        alt_alone: false,
         stats: stats::Stats::default(),
         fb_buf: Vec::new(),
         last_format: None,

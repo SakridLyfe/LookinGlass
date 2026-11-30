@@ -41,6 +41,8 @@ pub struct Renderer {
     linear: wgpu::Sampler,
     nearest: wgpu::Sampler,
     src: Option<SourceTextures>,
+    /// Rows reserved at the top (menu bar), in physical px.
+    top_inset: u32,
     pub adapter_info: String,
     pub present_mode: wgpu::PresentMode,
 }
@@ -248,6 +250,7 @@ impl Renderer {
             linear,
             nearest,
             src: None,
+            top_inset: 0,
             adapter_info,
             present_mode,
         })
@@ -358,15 +361,21 @@ impl Renderer {
     }
 
     /// Viewport rectangle (x, y, w, h) and whether it is an exact 1:1 copy.
+    pub fn set_top_inset(&mut self, px: u32) {
+        self.top_inset = px.min(self.config.height.saturating_sub(1));
+    }
+
     fn viewport(&self, f: &FrameFormat) -> (f32, f32, f32, f32, bool) {
-        let (ww, wh) = (self.config.width as f32, self.config.height as f32);
+        // The picture goes in the area below any reserved top rows.
+        let top = self.top_inset as f32;
+        let (ww, wh) = (self.config.width as f32, (self.config.height - self.top_inset) as f32);
         let (sw, sh) = (f.width as f32, f.height as f32);
-        if self.config.width == f.width && self.config.height == f.height {
-            return (0.0, 0.0, ww, wh, true);
+        if self.config.width == f.width && self.config.height - self.top_inset == f.height {
+            return (0.0, top, ww, wh, true);
         }
         let scale = (ww / sw).min(wh / sh);
         let (vw, vh) = ((sw * scale).round(), (sh * scale).round());
-        (((ww - vw) / 2.0).floor(), ((wh - vh) / 2.0).floor(), vw, vh, false)
+        (((ww - vw) / 2.0).floor(), top + ((wh - vh) / 2.0).floor(), vw, vh, false)
     }
 
     /// Convert + blit + present. `before_present` runs right before

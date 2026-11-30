@@ -62,22 +62,27 @@ Options (`--help`):
 | `--restart-every SECS` | force capture renegotiation periodically (tests recovery) |
 | `--warmup N` | frames left out of the summary (default 60) |
 
-### Menu (right-click), like an OBS projector
+### Menus
 
-| item | click it | hover it |
-|---|---|---|
-| **Fullscreen ▸** | fullscreen on the display the window is on | pick a display (name, resolution, refresh rate) |
-| **Windowed ▸** | back to the previous window size | pick a **content** size: 480p · SD, 720p · HD, 1080p · Full HD, 1440p · QHD, 2160p · 4K UHD |
-| **Center window** | centre the picture (video area, not the frame) on the display it's on; also **C** | |
-| **Recording ▸** | | start/stop recording, instant replay on/off, save replay, open folder (see [Recording](#recording-linux)) |
-| **Card format ▸** | | BGR3 · full colour (4:4:4) or YUYV · recordable (4:2:2) |
-| **Performance overlay** | show/hide the live performance panel; also **P** (remembered) | |
-| **Devices ▸** | | **Video input** (capture devices) · **Audio input** (the capture card's own audio, automatic; any other input; or no audio) · **Audio output** (system default or a specific device) |
-| **Settings ▸** | | *When LookinGlass opens*: Remember last display, mode and size · Fullscreen on main display · Windowed on main display |
-| Restart capture | | |
-| Print stats to log | | |
-| Quit | | |
+Right-click the picture for the menu. The same groups are available as a
+**menu bar** across the top of the window: turn it on with **View ▸ Menu
+bar** or by tapping **Alt**. It's remembered between launches, and hidden in
+fullscreen.
 
+| group | contents |
+|---|---|
+| *(right-click, top)* | **Fullscreen ▸** (click: this display · hover: pick a display) · **Windowed ▸** (click: previous size · hover: 480p · SD … 2160p · 4K UHD content sizes) · **Center window** (C) |
+| **View** | the three window commands above (menu bar) · **Performance overlay** (P) · **Menu bar** (Alt) |
+| **Audio** | **Mute** (M) · **Volume** slider · **Input ▸** (capture card's audio, automatic · other inputs · no audio) · **Output ▸** (system default · devices) |
+| **Capture** | **Video input ▸** · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) · **Print stats to log** (S) |
+| **Record** | start/stop recording (Alt+F9) · instant replay on/off · save replay (Alt+F10) · open recordings folder. The title shows a red timer while recording. |
+| **Settings** | *When LookinGlass opens*: remember last display, mode and size · fullscreen on main display · windowed on main display |
+| *(right-click, bottom)* | **Quit** (Q) |
+
+- The menu bar takes its own rows above the picture, so content sizes stay
+  exact (1:1). The window grows or shrinks by the bar's height when you
+  toggle it.
+- Only a lone Alt tap toggles the bar; Alt+F9 / Alt+F10 don't.
 - Content sizes set the video area (not the window frame) to exactly that
   many pixels, using the source's aspect ratio. The entry matching the source
   is marked *(source, 1:1)*, and the current size is highlighted.

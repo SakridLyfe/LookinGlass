@@ -29,6 +29,7 @@ pub enum MenuAction {
     SetCardFormat(crate::capture::PixelFormat),
     SetVolume(f32),
     SetLaunchMode(LaunchMode),
+    ToggleMenuBar,
     CenterWindow,
     TogglePerf,
     SetVideoDevice(String),
@@ -131,6 +132,10 @@ pub struct MenuInfo {
     /// Some while the performance overlay is shown.
     pub perf: Option<PerfData>,
     pub devices: DeviceMenu,
+    /// Draw the menu bar (enabled and windowed).
+    pub menu_bar: bool,
+    /// The menu-bar setting itself (for the View ▸ Menu bar tick).
+    pub menu_bar_setting: bool,
     /// Name of the main display (KDE's primary output), for labels.
     pub main_display: Option<String>,
 }
@@ -171,6 +176,8 @@ pub struct Overlay {
     bar_visible: bool,
     /// Performance overlay shown: egui runs every frame then.
     perf_visible: bool,
+    /// Menu bar shown: egui runs every frame then.
+    menubar_visible: bool,
     /// Pointer is over the bar or dragging its slider: keep it up.
     pub bar_hovered: bool,
     /// Synthetic input queued by the test hook.
@@ -201,6 +208,7 @@ impl Overlay {
             menu_open: false,
             bar_visible: false,
             perf_visible: false,
+            menubar_visible: false,
             bar_hovered: false,
             injected: Vec::new(),
             pending: None,
@@ -285,6 +293,18 @@ impl Overlay {
         }
     }
 
+    /// Menu bar height in physical pixels (reserved above the picture).
+    pub fn menu_bar_px(&self) -> u32 {
+        (MENUBAR_H * self.ctx.pixels_per_point()).round() as u32
+    }
+
+    pub fn set_menubar_visible(&mut self, v: bool) {
+        if v != self.menubar_visible {
+            self.menubar_visible = v;
+            self.dirty = true;
+        }
+    }
+
     pub fn bar_visible(&self) -> bool {
         self.bar_visible
     }
@@ -295,12 +315,12 @@ impl Overlay {
 
     /// Does the next presented frame need an egui pass?
     pub fn wants_frame(&self) -> bool {
-        self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.pending.is_some()
+        self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.menubar_visible || self.pending.is_some()
     }
 
     /// Run the UI (if needed) and return the actions picked this frame.
     pub fn run(&mut self, window: &Window, info: &MenuInfo) -> Vec<MenuAction> {
-        if !(self.dirty || self.menu_open || self.bar_visible || self.perf_visible) {
+        if !(self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.menubar_visible) {
             return Vec::new();
         }
         self.dirty = false;
@@ -324,212 +344,38 @@ impl Overlay {
             if bg.double_clicked() {
                 actions.push(MenuAction::ToggleFullscreen);
             }
+            let mut menus = Menus { info, monitors: &monitors, current: current.as_deref(), actions: &mut actions };
+            // Menu bar (windowed, when enabled): same groups as the context menu.
+            if info.menu_bar {
+                let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), MENUBAR_H));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                child.painter().rect_filled(bar, 0.0, child.visuals().panel_fill);
+                egui::MenuBar::new().ui(&mut child, |ui| {
+                    ui.add_space(4.0);
+                    ui.menu_button("View", |ui| menus.view(ui));
+                    ui.menu_button("Audio", |ui| menus.audio(ui));
+                    ui.menu_button("Capture", |ui| menus.capture(ui));
+                    ui.menu_button(menus.record_title(), |ui| menus.record(ui));
+                    ui.menu_button("Settings", |ui| menus.settings(ui));
+                });
+            }
             bg.context_menu(|ui| {
                 ui.set_min_width(230.0);
-                // "Fullscreen ▸": click = current display, hover = list.
-                let fs = ui.menu_button("Fullscreen", |ui| {
-                    for (n, (i, m)) in monitors.iter().enumerate() {
-                        let i = *i;
-                        let name = m.name().unwrap_or_else(|| format!("Display {}", n + 1));
-                        let s = m.size();
-                        let hz = m.refresh_rate_millihertz().map(|r| format!(" @ {:.0} Hz", r as f64 / 1000.0));
-                        let here = current.as_deref() == Some(name.as_str());
-                        let label = format!("{name}  {}×{}{}", s.width, s.height, hz.unwrap_or_default());
-                        if ui.add(egui::Button::selectable(here && info.fullscreen, label)).clicked() {
-                            actions.push(MenuAction::FullscreenOn(i));
-                            ui.close();
-                        }
-                    }
-                });
-                if fs.response.clicked() {
-                    actions.push(MenuAction::FullscreenCurrent);
-                    ui.close();
-                }
-                // "Windowed ▸": click = previous window size, hover = content sizes.
-                let win = ui.menu_button("Windowed", |ui| {
-                    for &(h, name) in PRESETS {
-                        let w = content_width(h, info.source);
-                        let is_src = info.source == Some((w, h));
-                        let is_now = !info.fullscreen && info.window_inner == (w, h);
-                        let label = format!("{name}  {w}×{h}{}", if is_src { "  (source, 1:1)" } else { "" });
-                        if ui.add(egui::Button::selectable(is_now, label)).clicked() {
-                            actions.push(MenuAction::WindowedContent(w, h));
-                            ui.close();
-                        }
-                    }
-                    if let Some((w, h)) = info.source {
-                        if !PRESETS.iter().any(|&(ph, _)| ph == h && content_width(ph, info.source) == w) {
-                            ui.separator();
-                            if ui.button(format!("Source size  {w}×{h}  (1:1)")).clicked() {
-                                actions.push(MenuAction::WindowedContent(w, h));
-                                ui.close();
-                            }
-                        }
-                    }
-                });
-                if win.response.clicked() {
-                    actions.push(MenuAction::WindowedRestore);
-                    ui.close();
-                }
-                if ui
-                    .add_enabled(!info.fullscreen, egui::Button::new("Center window      C"))
-                    .on_hover_text("Centre the picture on this display")
-                    .clicked()
-                {
-                    actions.push(MenuAction::CenterWindow);
-                    ui.close();
-                }
+                // Everyday window commands up top, then the same groups as
+                // the menu bar.
+                menus.window_modes(ui);
                 ui.separator();
-                let rec = &info.rec;
-                let red = egui::Color32::from_rgb(235, 70, 70);
-                let rec_label = match (rec.recording, rec.replay) {
-                    (Some(t), _) => egui::RichText::new(format!("Recording  {}", mmss(t))).color(red),
-                    (None, Some(_)) => egui::RichText::new("Recording  (replay on)"),
-                    _ => egui::RichText::new("Recording"),
-                };
-                ui.menu_button(rec_label, |ui| {
-                    ui.set_min_width(260.0);
-                    if !rec.available {
-                        ui.label(rec.note.clone().unwrap_or_else(|| "Recording isn't available on this platform yet".into()));
-                        return;
-                    }
-                    if info.rec_pending {
-                        ui.label("Switching the card to YUYV…");
-                    } else if let Some(t) = rec.recording {
-                        if ui.button(egui::RichText::new(format!("Stop recording  {}      Alt+F9", mmss(t))).color(red)).clicked() {
-                            actions.push(MenuAction::StopRecording);
-                            ui.close();
-                        }
-                    } else if ui.button("Start recording      Alt+F9").clicked() {
-                        actions.push(MenuAction::StartRecording);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if rec.replay.is_some() {
-                        if ui.button(format!("Save replay (last {} s)      Alt+F10", rec.replay_secs)).clicked() {
-                            actions.push(MenuAction::SaveReplay);
-                            ui.close();
-                        }
-                        if ui.button("Turn instant replay off").clicked() {
-                            actions.push(MenuAction::StopReplay);
-                            ui.close();
-                        }
-                    } else if !info.rec_pending && ui.button(format!("Turn instant replay on ({} s)", rec.replay_secs)).clicked() {
-                        actions.push(MenuAction::StartReplay);
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button("Open recordings folder").clicked() {
-                        actions.push(MenuAction::OpenRecordings);
-                        ui.close();
-                    }
-                    for note in [&info.format_note, &rec.note].into_iter().flatten() {
-                        ui.separator();
-                        ui.label(egui::RichText::new(note).weak());
-                    }
-                });
-                ui.menu_button("Card format", |ui| {
-                    use crate::capture::PixelFormat::*;
-                    for (pf, label) in [(Bgr24, "BGR3 · full colour (4:4:4)"), (Yuyv, "YUYV · recordable (4:2:2)")] {
-                        if ui.add(egui::Button::selectable(info.pixel == Some(pf), label)).clicked() {
-                            actions.push(MenuAction::SetCardFormat(pf));
-                            ui.close();
-                        }
-                    }
-                    if let Some(n) = &info.format_note {
-                        ui.separator();
-                        ui.label(egui::RichText::new(n).weak());
-                    }
-                });
-                if ui
-                    .add(egui::Button::selectable(info.perf.is_some(), "Performance overlay      P"))
-                    .clicked()
-                {
-                    actions.push(MenuAction::TogglePerf);
-                    ui.close();
-                }
-                ui.menu_button("Devices", |ui| {
-                    let d = &info.devices;
-                    ui.set_min_width(220.0);
-                    ui.menu_button("Video input", |ui| {
-                        ui.set_min_width(300.0);
-                        if d.video.is_empty() {
-                            ui.label(egui::RichText::new("No capture devices found").weak());
-                        }
-                        for (path, name) in &d.video {
-                            let sel = *path == d.video_current;
-                            if ui.add(egui::Button::selectable(sel, format!("{name}  ({path})"))).clicked() && !sel {
-                                actions.push(MenuAction::SetVideoDevice(path.clone()));
-                                ui.close();
-                            }
-                        }
-                    });
-                    ui.menu_button("Audio input", |ui| {
-                        ui.set_min_width(300.0);
-                        let auto = format!("Capture card's audio (auto: {})", if d.card_name.is_empty() { "?" } else { &d.card_name });
-                        if ui.add(egui::Button::selectable(d.audio_in_choice.is_none(), auto)).clicked() {
-                            actions.push(MenuAction::SetAudioInput(None));
-                            ui.close();
-                        }
-                        for (id, name) in &d.audio_in {
-                            if ui.add(egui::Button::selectable(d.audio_in_choice.as_deref() == Some(id), name)).clicked() {
-                                actions.push(MenuAction::SetAudioInput(Some(id.clone())));
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        if ui.add(egui::Button::selectable(d.audio_in_choice.as_deref() == Some("off"), "No audio")).clicked() {
-                            actions.push(MenuAction::AudioOff);
-                            ui.close();
-                        }
-                    });
-                    ui.menu_button("Audio output", |ui| {
-                        ui.set_min_width(300.0);
-                        if ui.add(egui::Button::selectable(d.audio_out_choice.is_none(), "System default")).clicked() {
-                            actions.push(MenuAction::SetAudioOutput(None));
-                            ui.close();
-                        }
-                        for (id, name) in &d.audio_out {
-                            if ui.add(egui::Button::selectable(d.audio_out_choice.as_deref() == Some(id), name)).clicked() {
-                                actions.push(MenuAction::SetAudioOutput(Some(id.clone())));
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                ui.menu_button("Settings", |ui| {
-                    ui.set_min_width(280.0);
-                    ui.label(egui::RichText::new("When LookinGlass opens").weak());
-                    let main = info.main_display.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
-                    for (mode, label) in [
-                        (LaunchMode::Remember, "Remember last display, mode and size".to_string()),
-                        (LaunchMode::Fullscreen, format!("Fullscreen on main display{main}")),
-                        (LaunchMode::Windowed, format!("Windowed on main display{main}")),
-                    ] {
-                        if ui.add(egui::Button::selectable(info.launch_mode == mode, label)).clicked() {
-                            actions.push(MenuAction::SetLaunchMode(mode));
-                            ui.close();
-                        }
-                    }
-                });
+                ui.menu_button("View", |ui| menus.view_extras(ui));
+                ui.menu_button("Audio", |ui| menus.audio(ui));
+                ui.menu_button("Capture", |ui| menus.capture(ui));
+                ui.menu_button(menus.record_title(), |ui| menus.record(ui));
+                ui.menu_button("Settings", |ui| menus.settings(ui));
                 ui.separator();
-                if ui.button("Restart capture").clicked() {
-                    actions.push(MenuAction::RestartCapture);
-                    ui.close();
-                }
-                if ui.button("Print stats to log").clicked() {
-                    actions.push(MenuAction::PrintStats);
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Quit").clicked() {
-                    actions.push(MenuAction::Quit);
-                    ui.close();
-                }
+                menus.quit(ui);
             });
-            open = bg.context_menu_opened();
+            open = bg.context_menu_opened() || egui::Popup::is_any_open(ui.ctx());
             if let Some(perf) = &info.perf {
-                perf_panel(ui, perf);
+                perf_panel(ui, perf, if info.menu_bar { MENUBAR_H } else { 0.0 });
             }
             if self.bar_visible {
                 log::trace!("drawing volume bar ({:?})", info.volume);
@@ -677,9 +523,9 @@ fn speaker_icon(ui: &mut egui::Ui, vol: f32, muted: bool) -> egui::Response {
 // ------------------------------------------------------------ perf overlay
 
 /// Top-left panel: key numbers plus three rolling graphs.
-fn perf_panel(ui: &mut egui::Ui, d: &PerfData) {
+fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
     let screen = ui.max_rect();
-    let rect = egui::Rect::from_min_size(screen.min + egui::vec2(14.0, 14.0), egui::vec2(340.0, 420.0));
+    let rect = egui::Rect::from_min_size(screen.min + egui::vec2(14.0, 14.0 + top), egui::vec2(340.0, 420.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
     egui::Frame::new()
         .fill(egui::Color32::from_black_alpha(200))
@@ -740,4 +586,261 @@ fn graph(ui: &mut egui::Ui, title: &str, series: &[(&Vec<f32>, egui::Color32)], 
     let dim = egui::Color32::from_gray(150);
     p.text(rect.left_top() + egui::vec2(3.0, 2.0), egui::Align2::LEFT_TOP, format!("{y1:.1}"), font.clone(), dim);
     p.text(rect.left_bottom() + egui::vec2(3.0, -2.0), egui::Align2::LEFT_BOTTOM, format!("{y0:.1}"), font, dim);
+}
+
+/// Menu-bar height in points.
+pub const MENUBAR_H: f32 = 24.0;
+
+/// The menu groups, shared by the right-click menu and the menu bar.
+struct Menus<'a> {
+    info: &'a MenuInfo,
+    monitors: &'a [(usize, winit::monitor::MonitorHandle)],
+    current: Option<&'a str>,
+    actions: &'a mut Vec<MenuAction>,
+}
+
+impl Menus<'_> {
+    fn act(&mut self, ui: &mut egui::Ui, a: MenuAction) {
+        self.actions.push(a);
+        ui.close();
+    }
+
+    /// Fullscreen ▸ / Windowed ▸ / Center window.
+    fn window_modes(&mut self, ui: &mut egui::Ui) {
+        let info = self.info;
+        // "Fullscreen ▸": click = current display, hover = list.
+        let fs = ui.menu_button("Fullscreen", |ui| {
+            for (n, (i, m)) in self.monitors.iter().enumerate() {
+                let name = m.name().unwrap_or_else(|| format!("Display {}", n + 1));
+                let s = m.size();
+                let hz = m.refresh_rate_millihertz().map(|r| format!(" @ {:.0} Hz", r as f64 / 1000.0));
+                let here = self.current == Some(name.as_str());
+                let label = format!("{name}  {}×{}{}", s.width, s.height, hz.unwrap_or_default());
+                if ui.add(egui::Button::selectable(here && info.fullscreen, label)).clicked() {
+                    self.actions.push(MenuAction::FullscreenOn(*i));
+                    ui.close();
+                }
+            }
+        });
+        if fs.response.clicked() {
+            self.act(ui, MenuAction::FullscreenCurrent);
+        }
+        // "Windowed ▸": click = previous window size, hover = content sizes.
+        let win = ui.menu_button("Windowed", |ui| {
+            for &(h, name) in PRESETS {
+                let w = content_width(h, info.source);
+                let is_src = info.source == Some((w, h));
+                let is_now = !info.fullscreen && info.window_inner == (w, h);
+                let label = format!("{name}  {w}×{h}{}", if is_src { "  (source, 1:1)" } else { "" });
+                if ui.add(egui::Button::selectable(is_now, label)).clicked() {
+                    self.actions.push(MenuAction::WindowedContent(w, h));
+                    ui.close();
+                }
+            }
+            if let Some((w, h)) = info.source {
+                if !PRESETS.iter().any(|&(ph, _)| ph == h && content_width(ph, info.source) == w) {
+                    ui.separator();
+                    if ui.button(format!("Source size  {w}×{h}  (1:1)")).clicked() {
+                        self.actions.push(MenuAction::WindowedContent(w, h));
+                        ui.close();
+                    }
+                }
+            }
+        });
+        if win.response.clicked() {
+            self.act(ui, MenuAction::WindowedRestore);
+        }
+        if ui
+            .add_enabled(!info.fullscreen, egui::Button::new("Center window      C"))
+            .on_hover_text("Centre the picture on this display")
+            .clicked()
+        {
+            self.act(ui, MenuAction::CenterWindow);
+        }
+    }
+
+    /// Performance overlay, menu bar.
+    fn view_extras(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(240.0);
+        if ui.add(egui::Button::selectable(self.info.perf.is_some(), "Performance overlay      P")).clicked() {
+            self.act(ui, MenuAction::TogglePerf);
+        }
+        if ui
+            .add(egui::Button::selectable(self.info.menu_bar_setting, "Menu bar"))
+            .on_hover_text("Show this menu as a bar at the top of the window (windowed mode)")
+            .clicked()
+        {
+            self.act(ui, MenuAction::ToggleMenuBar);
+        }
+    }
+
+    /// Menu bar's View: window modes plus the extras.
+    fn view(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(240.0);
+        self.window_modes(ui);
+        ui.separator();
+        self.view_extras(ui);
+    }
+
+    fn audio(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(260.0);
+        let d = &self.info.devices;
+        match self.info.volume {
+            Some((vol, muted)) => {
+                if ui.add(egui::Button::selectable(muted, "Mute      M")).clicked() {
+                    self.act(ui, MenuAction::ToggleMute);
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Volume");
+                    let mut v = vol;
+                    if ui.add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false)).changed() {
+                        self.actions.push(MenuAction::SetVolume(v));
+                    }
+                    ui.label(egui::RichText::new(format!("{:>3.0}%", vol * 100.0)).monospace());
+                });
+            }
+            None => {
+                ui.label(egui::RichText::new("Audio is off").weak());
+            }
+        }
+        ui.separator();
+        ui.menu_button("Input", |ui| {
+            ui.set_min_width(300.0);
+            let auto = format!("Capture card's audio (auto: {})", if d.card_name.is_empty() { "?" } else { &d.card_name });
+            if ui.add(egui::Button::selectable(d.audio_in_choice.is_none(), auto)).clicked() {
+                self.act(ui, MenuAction::SetAudioInput(None));
+            }
+            for (id, name) in &d.audio_in {
+                if ui.add(egui::Button::selectable(d.audio_in_choice.as_deref() == Some(id), name)).clicked() {
+                    self.act(ui, MenuAction::SetAudioInput(Some(id.clone())));
+                }
+            }
+            ui.separator();
+            if ui.add(egui::Button::selectable(d.audio_in_choice.as_deref() == Some("off"), "No audio")).clicked() {
+                self.act(ui, MenuAction::AudioOff);
+            }
+        });
+        ui.menu_button("Output", |ui| {
+            ui.set_min_width(300.0);
+            if ui.add(egui::Button::selectable(d.audio_out_choice.is_none(), "System default")).clicked() {
+                self.act(ui, MenuAction::SetAudioOutput(None));
+            }
+            for (id, name) in &d.audio_out {
+                if ui.add(egui::Button::selectable(d.audio_out_choice.as_deref() == Some(id), name)).clicked() {
+                    self.act(ui, MenuAction::SetAudioOutput(Some(id.clone())));
+                }
+            }
+        });
+        if let Some(n) = &self.info.audio_note {
+            ui.separator();
+            ui.label(egui::RichText::new(n).weak().small());
+        }
+    }
+
+    fn capture(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(240.0);
+        let info = self.info;
+        let d = &info.devices;
+        ui.menu_button("Video input", |ui| {
+            ui.set_min_width(300.0);
+            if d.video.is_empty() {
+                ui.label(egui::RichText::new("No capture devices found").weak());
+            }
+            for (path, name) in &d.video {
+                let sel = *path == d.video_current;
+                if ui.add(egui::Button::selectable(sel, format!("{name}  ({path})"))).clicked() && !sel {
+                    self.act(ui, MenuAction::SetVideoDevice(path.clone()));
+                }
+            }
+        });
+        ui.menu_button("Card format", |ui| {
+            use crate::capture::PixelFormat::*;
+            for (pf, label) in [(Bgr24, "BGR3 · full colour (4:4:4)"), (Yuyv, "YUYV · recordable (4:2:2)")] {
+                if ui.add(egui::Button::selectable(info.pixel == Some(pf), label)).clicked() {
+                    self.act(ui, MenuAction::SetCardFormat(pf));
+                }
+            }
+            if let Some(n) = &info.format_note {
+                ui.separator();
+                ui.label(egui::RichText::new(n).weak());
+            }
+        });
+        ui.separator();
+        if ui.button("Restart capture      R").clicked() {
+            self.act(ui, MenuAction::RestartCapture);
+        }
+        if ui.button("Print stats to log      S").clicked() {
+            self.act(ui, MenuAction::PrintStats);
+        }
+    }
+
+    fn record_title(&self) -> egui::RichText {
+        let rec = &self.info.rec;
+        match (rec.recording, rec.replay) {
+            (Some(t), _) => egui::RichText::new(format!("Record  {}", mmss(t))).color(egui::Color32::from_rgb(235, 70, 70)),
+            (None, Some(_)) => egui::RichText::new("Record  (replay on)"),
+            _ => egui::RichText::new("Record"),
+        }
+    }
+
+    fn record(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(260.0);
+        let info = self.info;
+        let rec = &info.rec;
+        let red = egui::Color32::from_rgb(235, 70, 70);
+        if !rec.available {
+            ui.label(rec.note.clone().unwrap_or_else(|| "Recording isn't available on this platform yet".into()));
+            return;
+        }
+        if info.rec_pending {
+            ui.label("Switching the card to YUYV…");
+        } else if let Some(t) = rec.recording {
+            if ui.button(egui::RichText::new(format!("Stop recording  {}      Alt+F9", mmss(t))).color(red)).clicked() {
+                self.act(ui, MenuAction::StopRecording);
+            }
+        } else if ui.button("Start recording      Alt+F9").clicked() {
+            self.act(ui, MenuAction::StartRecording);
+        }
+        ui.separator();
+        if rec.replay.is_some() {
+            if ui.button(format!("Save replay (last {} s)      Alt+F10", rec.replay_secs)).clicked() {
+                self.act(ui, MenuAction::SaveReplay);
+            }
+            if ui.button("Turn instant replay off").clicked() {
+                self.act(ui, MenuAction::StopReplay);
+            }
+        } else if !info.rec_pending && ui.button(format!("Turn instant replay on ({} s)", rec.replay_secs)).clicked() {
+            self.act(ui, MenuAction::StartReplay);
+        }
+        ui.separator();
+        if ui.button("Open recordings folder").clicked() {
+            self.act(ui, MenuAction::OpenRecordings);
+        }
+        for note in [&info.format_note, &rec.note].into_iter().flatten() {
+            ui.separator();
+            ui.label(egui::RichText::new(note).weak());
+        }
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(280.0);
+        let info = self.info;
+        ui.label(egui::RichText::new("When LookinGlass opens").weak());
+        let main = info.main_display.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
+        for (mode, label) in [
+            (LaunchMode::Remember, "Remember last display, mode and size".to_string()),
+            (LaunchMode::Fullscreen, format!("Fullscreen on main display{main}")),
+            (LaunchMode::Windowed, format!("Windowed on main display{main}")),
+        ] {
+            if ui.add(egui::Button::selectable(info.launch_mode == mode, label)).clicked() {
+                self.act(ui, MenuAction::SetLaunchMode(mode));
+            }
+        }
+    }
+
+    fn quit(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Quit      Q").clicked() {
+            self.act(ui, MenuAction::Quit);
+        }
+    }
 }
