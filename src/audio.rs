@@ -15,8 +15,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct Settings {
-    /// Substring of the input device name/id; None = find the card by name.
+    /// Input device id (exact) or a substring of its name/id; None = find
+    /// the capture card by name.
     pub input: Option<String>,
+    /// Output device id (exact) or name substring; None = system default.
+    pub output: Option<String>,
     pub card_name: String,
     /// Frames per audio cycle requested (PipeWire quantum). 256 @ 48 kHz =
     /// 5.3 ms. The graph may run bigger cycles if another client forces them.
@@ -35,6 +38,9 @@ pub struct Shared {
     pub latency_us: AtomicU64,
     pub latency_max_us: AtomicU64,
     in_lat_us: AtomicU64,
+    /// Set while the streams are being torn down: their "disconnected"
+    /// errors are expected then.
+    closing: AtomicBool,
     /// Samples per input callback, as actually delivered.
     in_chunk: std::sync::atomic::AtomicUsize,
 }
@@ -83,6 +89,28 @@ fn id_of(d: &cpal::Device) -> String {
     d.id().map(|i| i.to_string()).unwrap_or_default()
 }
 
+/// Audio devices: (inputs, outputs), each (id, name). Excludes the host's
+/// "default" pseudo-devices, output monitors from the inputs, and other
+/// apps' streams (which PipeWire also lists as nodes).
+pub fn list_devices() -> (Vec<(String, String)>, Vec<(String, String)>) {
+    let Ok(host) = host() else { return (Vec::new(), Vec::new()) };
+    let pseudo = |id: &str| id.ends_with(":input_default") || id.ends_with(":output_default") || id.ends_with(":sink_default");
+    let ins = host
+        .input_devices()
+        .map(|it| {
+            it.map(|d| (id_of(&d), name_of(&d)))
+                // Real capture sources only: not outputs' monitors, not app streams.
+                .filter(|(id, name)| !pseudo(id) && !id.contains("monitor") && !id.contains("output") && name != "unknown")
+                .collect()
+        })
+        .unwrap_or_default();
+    let outs = host
+        .output_devices()
+        .map(|it| it.map(|d| (id_of(&d), name_of(&d))).filter(|(id, name)| !pseudo(id) && name != "unknown").collect())
+        .unwrap_or_default();
+    (ins, outs)
+}
+
 impl Audio {
     pub fn start(s: Settings) -> Result<Self> {
         let host = host()?;
@@ -94,11 +122,22 @@ impl Audio {
                 None => !s.card_name.is_empty() && name.contains(&s.card_name) && !id.contains("monitor"),
             }
         };
-        let input = inputs.iter().find(pick).cloned().ok_or_else(|| {
+        let exact = s.input.as_ref().and_then(|w| inputs.iter().find(|d| id_of(d) == *w));
+        let input = exact.or_else(|| inputs.iter().find(pick)).cloned().ok_or_else(|| {
             let names: Vec<String> = inputs.iter().map(|d| format!("{} [{}]", name_of(d), id_of(d))).collect();
             anyhow!("no audio input matching {:?} (have: {})", s.input.as_deref().unwrap_or(&s.card_name), names.join(", "))
         })?;
-        let output = host.default_output_device().context("no default audio output")?;
+        let output = match &s.output {
+            Some(want) => {
+                let outs: Vec<cpal::Device> = host.output_devices().context("list audio outputs")?.collect();
+                outs.iter()
+                    .find(|d| id_of(d) == *want)
+                    .or_else(|| outs.iter().find(|d| name_of(d).contains(want.as_str())))
+                    .cloned()
+                    .ok_or_else(|| anyhow!("audio output {want:?} not found"))?
+            }
+            None => host.default_output_device().context("no default audio output")?,
+        };
 
         let q = s.quantum.clamp(64, 2048);
         let config = cpal::StreamConfig { channels: CHANNELS, sample_rate: RATE, buffer_size: cpal::BufferSize::Fixed(q) };
@@ -128,7 +167,14 @@ impl Audio {
                         sh_in.drops.fetch_add(1, Ordering::Relaxed);
                     }
                 },
-                |e| log::warn!("audio input: {e}"),
+                {
+                    let sh = shared.clone();
+                    move |e| {
+                        if !sh.closing.load(Ordering::Relaxed) {
+                            log::warn!("audio input: {e}")
+                        }
+                    }
+                },
                 None,
             )
             .context("open card audio input")?;
@@ -193,7 +239,14 @@ impl Audio {
                     sh_out.latency_us.store(smooth, Ordering::Relaxed);
                     sh_out.latency_max_us.fetch_max(total, Ordering::Relaxed);
                 },
-                |e| log::warn!("audio output: {e}"),
+                {
+                    let sh = shared.clone();
+                    move |e| {
+                        if !sh.closing.load(Ordering::Relaxed) {
+                            log::warn!("audio output: {e}")
+                        }
+                    }
+                },
                 None,
             )
             .context("open audio output")?;
@@ -212,6 +265,10 @@ impl Audio {
     }
 
     pub fn summary(&self) -> String {
+        self.summary_inner()
+    }
+
+    fn summary_inner(&self) -> String {
         let s = &self.shared;
         format!(
             "audio: {}; latency ≈ {:.1} ms (max {:.1}); {} underruns, {} trims; volume {:.0}%{}",
@@ -223,5 +280,11 @@ impl Audio {
             s.volume() * 100.0,
             if s.muted() { " (muted)" } else { "" }
         )
+    }
+}
+
+impl Drop for Audio {
+    fn drop(&mut self) {
+        self.shared.closing.store(true, Ordering::Relaxed);
     }
 }

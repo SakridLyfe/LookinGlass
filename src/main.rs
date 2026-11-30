@@ -30,7 +30,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 const HELP: &str = "\
 lookinglass [options]
-  --device PATH        capture device (default /dev/video0)
+  --device PATH        capture device (default: Devices menu choice, else /dev/video0)
   --fullscreen         start fullscreen (borderless; lets KWin VRR follow the source)
   --monitor NAME       output for fullscreen, e.g. DP-6 (default: current)
   --present MODE       mailbox | fifo | relaxed | immediate (default mailbox)
@@ -54,7 +54,8 @@ recording (right-click > Recording): Alt+F9 start/stop recording, Alt+F10 save r
 keys: P performance overlay, C centre window, F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
 
 struct Args {
-    device: String,
+    /// Capture device from the command line (overrides Settings).
+    device: Option<String>,
     fullscreen: bool,
     monitor: Option<String>,
     present: wgpu::PresentMode,
@@ -76,7 +77,7 @@ struct Args {
 
 fn parse_args() -> Result<Args> {
     let mut a = Args {
-        device: "/dev/video0".into(),
+        device: None,
         fullscreen: false,
         monitor: None,
         present: wgpu::PresentMode::Mailbox,
@@ -99,7 +100,7 @@ fn parse_args() -> Result<Args> {
     while let Some(arg) = it.next() {
         let mut val = || it.next().with_context(|| format!("{arg} needs a value"));
         match arg.as_str() {
-            "--device" => a.device = val()?,
+            "--device" => a.device = Some(val()?),
             "--fullscreen" => a.fullscreen = true,
             "--monitor" => a.monitor = Some(val()?),
             "--present" => {
@@ -181,6 +182,11 @@ struct App {
     card_name: String,
     mods: winit::keyboard::ModifiersState,
     audio: Option<audio::Audio>,
+    /// Capture device in use.
+    device: String,
+    proxy: Arc<Mutex<EventLoopProxy<UserEvent>>>,
+    /// (video, audio inputs, audio outputs), refreshed in the background.
+    device_lists: Arc<Mutex<(Vec<(String, String)>, Vec<(String, String)>, Vec<(String, String)>)>>,
     audio_note: Option<String>,
     settings: settings::Settings,
     /// Windowed start: move the window to this display once it's on screen.
@@ -212,6 +218,146 @@ impl App {
             log::warn!("monitor {name} not found (have {names:?})");
         }
         m
+    }
+
+    fn spawn_capture(&mut self, source: Box<dyn capture::CaptureSource>) -> Result<()> {
+        let mb = self.mailbox.clone();
+        self.capture_thread = Some(
+            std::thread::Builder::new()
+                .name("capture".into())
+                .spawn(move || {
+                    let r = source.run(mb.clone());
+                    if let Err(e) = &r {
+                        log::error!("capture thread: {e:#}");
+                    }
+                    r
+                })?,
+        );
+        Ok(())
+    }
+
+    /// Re-scan capture and audio devices in the background (for the menu).
+    fn refresh_device_lists(&self) {
+        let lists = self.device_lists.clone();
+        std::thread::spawn(move || {
+            let video = capture::list_devices();
+            let (ins, outs) = audio::list_devices();
+            log::debug!("devices: video {video:?}; audio in {ins:?}; audio out {outs:?}");
+            *lists.lock().unwrap() = (video, ins, outs);
+        });
+    }
+
+    fn device_menu(&self) -> overlay::DeviceMenu {
+        let (video, audio_in, audio_out) = self.device_lists.lock().unwrap().clone();
+        let audio_in_choice = self.settings.get::<String>("audio_input").filter(|v| v != "auto");
+        let audio_out_choice = self.settings.get::<String>("audio_output").filter(|v| v != "default");
+        overlay::DeviceMenu {
+            video,
+            video_current: self.device.clone(),
+            audio_in,
+            audio_in_choice: if self.args.no_audio { Some("off".into()) } else { audio_in_choice },
+            audio_out,
+            audio_out_choice,
+            card_name: self.card_name.clone(),
+        }
+    }
+
+    /// (Re)start game audio from the current settings.
+    fn start_audio(&mut self) {
+        self.audio = None;
+        self.audio_note = None;
+        if self.args.no_audio {
+            return;
+        }
+        let input = self
+            .args
+            .audio_input
+            .clone()
+            .or_else(|| self.settings.get::<String>("audio_input"))
+            .filter(|v| v != "auto");
+        if input.as_deref() == Some("off") {
+            log::info!("audio: off (Devices > Audio input)");
+            return;
+        }
+        let output = self.settings.get::<String>("audio_output").filter(|v| v != "default");
+        match audio::Audio::start(audio::Settings {
+            input,
+            output,
+            card_name: self.card_name.clone(),
+            quantum: self.args.audio_quantum,
+            volume: self.settings.get("volume").unwrap_or(0.8),
+            muted: self.settings.get("muted").unwrap_or(false),
+        }) {
+            Ok(a) => self.audio = Some(a),
+            Err(e) => {
+                log::warn!("audio disabled: {e:#}");
+                self.audio_note = Some(format!("No audio: {e:#}"));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if self.audio.is_some()
+            && std::process::Command::new("systemctl")
+                .args(["--user", "is-active", "--quiet", "switch2-audio"])
+                .status()
+                .is_ok_and(|s| s.success())
+        {
+            let n = "switch2-audio is also playing the card: audio is doubled. \
+                     Turn it off: systemctl --user disable --now switch2-audio";
+            log::warn!("{n}");
+            self.audio_note = Some(n.into());
+        }
+    }
+
+    /// Switch to another capture device while running.
+    fn switch_video(&mut self, path: String) {
+        let source = match capture::open(&path) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("can't open {path}: {e:#}");
+                *self.mailbox.format_note.lock().unwrap() = Some(format!("can't open {path}: {e:#}"));
+                return;
+            }
+        };
+        log::info!("switching capture to {}", source.describe());
+        #[cfg(target_os = "linux")]
+        if let Some(r) = &mut self.recorder {
+            r.shutdown();
+        }
+        self.mailbox.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.capture_thread.take() {
+            let _ = t.join();
+        }
+        let proxy = self.proxy.clone();
+        self.mailbox = Mailbox::new(Box::new(move || {
+            let _ = proxy.lock().unwrap().send_event(UserEvent::Frame);
+        }));
+        self.device = path;
+        self.card_name = source.card_name();
+        self.source_desc = source.describe();
+        self.last_format = None;
+        if let Err(e) = self.spawn_capture(source) {
+            log::error!("capture thread: {e:#}");
+        }
+        if let Some(w) = self.window() {
+            w.set_title(&format!("LookinGlass — {}", self.device));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let dir = self.args.record_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(|| {
+                std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Videos/LookinGlass")
+            });
+            self.recorder = Some(record::Recorder::new(record::Settings {
+                device: self.device.clone(),
+                card_name: self.card_name.clone(),
+                dir,
+                replay_secs: self.args.replay_secs,
+                audio: self.args.record_audio.clone(),
+            }));
+        }
+        // Card audio follows the card unless a specific input was chosen.
+        if self.settings.get::<String>("audio_input").filter(|v| v != "auto").is_none() {
+            self.start_audio();
+        }
     }
 
     /// Rolling numbers and series for the performance overlay (last ~5 s).
@@ -428,6 +574,7 @@ impl App {
             volume: self.audio.as_ref().map(|a| (a.shared.volume(), a.shared.muted())),
             launch_mode: self.launch_mode(),
             perf: self.settings.get::<bool>("perf_overlay").unwrap_or(false).then(|| self.perf_data()),
+            devices: self.device_menu(),
             main_display: main_display_name(),
             audio_note: self.audio_note.clone(),
         };
@@ -474,6 +621,28 @@ impl App {
             }
             SetVolume(v) => self.set_volume(v),
             CenterWindow => self.center_window(),
+            SetVideoDevice(path) => {
+                self.settings.set("video_device", &path);
+                self.settings.save();
+                self.switch_video(path);
+            }
+            SetAudioInput(choice) => {
+                self.settings.set("audio_input", choice.as_deref().unwrap_or("auto"));
+                self.settings.save();
+                self.args.no_audio = false;
+                self.args.audio_input = None;
+                self.start_audio();
+            }
+            AudioOff => {
+                self.settings.set("audio_input", "off");
+                self.settings.save();
+                self.start_audio();
+            }
+            SetAudioOutput(choice) => {
+                self.settings.set("audio_output", choice.as_deref().unwrap_or("default"));
+                self.settings.save();
+                self.start_audio();
+            }
             TogglePerf => {
                 let on = !self.settings.get::<bool>("perf_overlay").unwrap_or(false);
                 self.settings.set("perf_overlay", on);
@@ -571,7 +740,7 @@ impl App {
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
         let fmt = self.source.as_ref().unwrap().current_format();
         let mut attrs = Window::default_attributes()
-            .with_title(format!("LookinGlass — {}", self.args.device))
+            .with_title(format!("LookinGlass — {}", self.device))
             .with_inner_size(PhysicalSize::new(fmt.width, fmt.height));
         #[cfg(target_os = "linux")]
         {
@@ -652,58 +821,22 @@ impl App {
         self.last_cursor_move_ns = now_ns();
 
         let source = self.source.take().unwrap();
-        let mb = self.mailbox.clone();
-        self.capture_thread = Some(
-            std::thread::Builder::new()
-                .name("capture".into())
-                .spawn(move || {
-                    let r = source.run(mb.clone());
-                    if let Err(e) = &r {
-                        log::error!("capture thread: {e:#}");
-                    }
-                    r
-                })?,
-        );
+        self.spawn_capture(source)?;
+        self.refresh_device_lists();
         #[cfg(target_os = "linux")]
         {
             let dir = self.args.record_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(|| {
                 std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Videos/LookinGlass")
             });
             self.recorder = Some(record::Recorder::new(record::Settings {
-                device: self.args.device.clone(),
+                device: self.device.clone(),
                 card_name: self.card_name.clone(),
                 dir,
                 replay_secs: self.args.replay_secs,
                 audio: self.args.record_audio.clone(),
             }));
         }
-        if !self.args.no_audio {
-            match audio::Audio::start(audio::Settings {
-                input: self.args.audio_input.clone(),
-                card_name: self.card_name.clone(),
-                quantum: self.args.audio_quantum,
-                volume: self.settings.get("volume").unwrap_or(0.8),
-                muted: self.settings.get("muted").unwrap_or(false),
-            }) {
-                Ok(a) => self.audio = Some(a),
-                Err(e) => {
-                    log::warn!("audio disabled: {e:#}");
-                    self.audio_note = Some(format!("No audio: {e:#}"));
-                }
-            }
-            #[cfg(target_os = "linux")]
-            if self.audio.is_some()
-                && std::process::Command::new("systemctl")
-                    .args(["--user", "is-active", "--quiet", "switch2-audio"])
-                    .status()
-                    .is_ok_and(|s| s.success())
-            {
-                let n = "switch2-audio is also playing the card: audio is doubled. \
-                         Turn it off: systemctl --user disable --now switch2-audio";
-                log::warn!("{n}");
-                self.audio_note = Some(n.into());
-            }
-        }
+        self.start_audio();
         self.start_ns = now_ns();
         self.last_live_ns = self.start_ns;
         Ok(())
@@ -928,6 +1061,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.update_bar();
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Right, .. } => {
+                self.refresh_device_lists();
+            }
             WindowEvent::MouseWheel { delta, .. } if !self.overlay.as_ref().is_some_and(|o| o.menu_open()) => {
                 let lines = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
@@ -1076,6 +1212,11 @@ impl ApplicationHandler<UserEvent> for App {
                     "windowed_restore" => WindowedRestore,
                     "fullscreen" => FullscreenCurrent,
                     "center" => CenterWindow,
+                    "audio_off" => AudioOff,
+                    "audio_auto" => SetAudioInput(None),
+                    "audio_out_default" => SetAudioOutput(None),
+                    n if n.starts_with("audio_out:") => SetAudioOutput(Some(n["audio_out:".len()..].to_string())),
+                    n if n.starts_with("video:") => SetVideoDevice(n["video:".len()..].to_string()),
                     "bgr3" => SetCardFormat(capture::PixelFormat::Bgr24),
                     other => {
                         log::warn!("unknown test action {other}");
@@ -1223,12 +1364,23 @@ fn main() -> Result<()> {
     let args = parse_args()?;
 
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
-    let proxy: Mutex<EventLoopProxy<UserEvent>> = Mutex::new(event_loop.create_proxy());
+    let proxy: Arc<Mutex<EventLoopProxy<UserEvent>>> = Arc::new(Mutex::new(event_loop.create_proxy()));
+    let notify_proxy = proxy.clone();
     let mailbox = Mailbox::new(Box::new(move || {
-        let _ = proxy.lock().unwrap().send_event(UserEvent::Frame);
+        let _ = notify_proxy.lock().unwrap().send_event(UserEvent::Frame);
     }));
 
-    let source = capture::open(&args.device)?;
+    // Capture device: command line, else Devices menu choice, else /dev/video0.
+    let saved = settings::Settings::load();
+    let wanted = args.device.clone().or_else(|| saved.get::<String>("video_device")).unwrap_or_else(|| "/dev/video0".into());
+    let (device, source) = match capture::open(&wanted) {
+        Ok(s) => (wanted, s),
+        Err(e) if args.device.is_none() && wanted != "/dev/video0" => {
+            log::warn!("saved capture device {wanted} unavailable ({e:#}); using /dev/video0");
+            ("/dev/video0".to_string(), capture::open("/dev/video0")?)
+        }
+        Err(e) => return Err(e),
+    };
     let source_desc = source.describe();
     let card_name = source.card_name();
     log::info!("capture: {source_desc}, current format {}", source.current_format());
@@ -1241,6 +1393,9 @@ fn main() -> Result<()> {
         args,
         instance,
         source: Some(source),
+        device,
+        proxy,
+        device_lists: Default::default(),
         source_desc,
         mailbox,
         capture_thread: None,
@@ -1271,7 +1426,7 @@ fn main() -> Result<()> {
         mods: Default::default(),
         audio: None,
         audio_note: None,
-        settings: settings::Settings::load(),
+        settings: saved,
         settings_dirty_ns: None,
         cursor_px: None,
         pending_place: None,

@@ -179,6 +179,18 @@ pub trait CaptureSource: Send {
     fn run(self: Box<Self>, mailbox: Arc<Mailbox>) -> anyhow::Result<()>;
 }
 
+/// Capture devices on this machine: (device id/path, display name).
+pub fn list_devices() -> Vec<(String, String)> {
+    #[cfg(target_os = "linux")]
+    {
+        v4l2::list_devices()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Vec::new()
+    }
+}
+
 /// Open the platform's default capture backend.
 pub fn open(device: &str) -> anyhow::Result<Box<dyn CaptureSource>> {
     #[cfg(target_os = "linux")]

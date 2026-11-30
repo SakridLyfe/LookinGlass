@@ -244,6 +244,35 @@ impl Drop for V4l2FrameData {
     }
 }
 
+/// Video capture devices: (path, card name), sorted by path.
+pub fn list_devices() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/dev") else { return out };
+    let mut paths: Vec<String> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path().to_string_lossy().into_owned())
+        .filter(|p| p.strip_prefix("/dev/video").is_some_and(|n| n.parse::<u32>().is_ok()))
+        .collect();
+    paths.sort_by_key(|p| p.trim_start_matches("/dev/video").parse::<u32>().unwrap_or(0));
+    for path in paths {
+        let Ok(c) = std::ffi::CString::new(path.clone()) else { continue };
+        let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC) };
+        if fd < 0 {
+            continue;
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut cap: Capability = zeroed();
+        if xioctl(fd.as_raw_fd(), VIDIOC_QUERYCAP, &mut cap).is_ok() {
+            let caps = if cap.capabilities & CAP_DEVICE_CAPS != 0 { cap.device_caps } else { cap.capabilities };
+            // single-planar video capture + streaming
+            if caps & 0x1 != 0 && caps & CAP_STREAMING != 0 {
+                out.push((path, cstr(&cap.card)));
+            }
+        }
+    }
+    out
+}
+
 pub struct V4l2Source {
     path: String,
     fd: OwnedFd,

@@ -51,7 +51,7 @@ Options (`--help`):
 
 | option | meaning |
 |---|---|
-| `--device PATH` | capture device (default `/dev/video0`) |
+| `--device PATH` | capture device (default: Devices menu choice, else `/dev/video0`) |
 | `--fullscreen`, `--monitor NAME` | borderless fullscreen, on output `NAME` (e.g. `DP-6`) |
 | `--present mailbox\|fifo\|relaxed\|immediate` | swapchain present mode (default `mailbox`) |
 | `--latency N` | `desired_maximum_frame_latency` (default 1) |
@@ -72,6 +72,7 @@ Options (`--help`):
 | **Recording ▸** | | start/stop recording, instant replay on/off, save replay, open folder (see [Recording](#recording-linux)) |
 | **Card format ▸** | | BGR3 · full colour (4:4:4) or YUYV · recordable (4:2:2) |
 | **Performance overlay** | show/hide the live performance panel; also **P** (remembered) | |
+| **Devices ▸** | | **Video input** (capture devices) · **Audio input** (the capture card's own audio, automatic; any other input; or no audio) · **Audio output** (system default or a specific device) |
 | **Settings ▸** | | *When LookinGlass opens*: Remember last display, mode and size · Fullscreen on main display · Windowed on main display |
 | Restart capture | | |
 | Print stats to log | | |
@@ -80,6 +81,17 @@ Options (`--help`):
 - Content sizes set the video area (not the window frame) to exactly that
   many pixels, using the source's aspect ratio. The entry matching the source
   is marked *(source, 1:1)*, and the current size is highlighted.
+- **Devices** (right-click ▸ Devices). Choices apply immediately and are
+  remembered: `video_device`, `audio_input` (`auto` | `off` | device id) and
+  `audio_output` (`default` | device id) in `settings.conf`.
+  - Switching the video device restarts capture (and recording, if it was
+    running) on the new device. Card audio follows it if *Audio input* is
+    automatic.
+  - Lists refresh in the background each time you right-click. Outputs'
+    monitor sources and other apps' streams are left out.
+  - `--device`, `--audio-input` and `--no-audio` on the command line still
+    override the menu. If a saved video device has disappeared, LookinGlass
+    falls back to `/dev/video0`.
 - **Performance overlay** (P). A top-left panel covering the last ~5 s.
   - Numbers:
     - source format, display fps and mode (VRR / fixed refresh, paced)

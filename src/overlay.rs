@@ -31,10 +31,31 @@ pub enum MenuAction {
     SetLaunchMode(LaunchMode),
     CenterWindow,
     TogglePerf,
+    SetVideoDevice(String),
+    /// None = match the capture card automatically.
+    SetAudioInput(Option<String>),
+    AudioOff,
+    /// None = system default.
+    SetAudioOutput(Option<String>),
     ToggleMute,
     RestartCapture,
     PrintStats,
     Quit,
+}
+
+/// Device choices for the Devices menu.
+#[derive(Clone, Default)]
+pub struct DeviceMenu {
+    /// (path/id, name)
+    pub video: Vec<(String, String)>,
+    pub video_current: String,
+    pub audio_in: Vec<(String, String)>,
+    /// None = automatic (match the card); Some("off"); Some(id).
+    pub audio_in_choice: Option<String>,
+    pub audio_out: Vec<(String, String)>,
+    /// None = system default.
+    pub audio_out_choice: Option<String>,
+    pub card_name: String,
 }
 
 /// Live data for the performance overlay (oldest sample first).
@@ -109,6 +130,7 @@ pub struct MenuInfo {
     pub launch_mode: LaunchMode,
     /// Some while the performance overlay is shown.
     pub perf: Option<PerfData>,
+    pub devices: DeviceMenu,
     /// Name of the main display (KDE's primary output), for labels.
     pub main_display: Option<String>,
 }
@@ -426,6 +448,55 @@ impl Overlay {
                     actions.push(MenuAction::TogglePerf);
                     ui.close();
                 }
+                ui.menu_button("Devices", |ui| {
+                    let d = &info.devices;
+                    ui.set_min_width(220.0);
+                    ui.menu_button("Video input", |ui| {
+                        ui.set_min_width(300.0);
+                        if d.video.is_empty() {
+                            ui.label(egui::RichText::new("No capture devices found").weak());
+                        }
+                        for (path, name) in &d.video {
+                            let sel = *path == d.video_current;
+                            if ui.add(egui::Button::selectable(sel, format!("{name}  ({path})"))).clicked() && !sel {
+                                actions.push(MenuAction::SetVideoDevice(path.clone()));
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.menu_button("Audio input", |ui| {
+                        ui.set_min_width(300.0);
+                        let auto = format!("Capture card's audio (auto: {})", if d.card_name.is_empty() { "?" } else { &d.card_name });
+                        if ui.add(egui::Button::selectable(d.audio_in_choice.is_none(), auto)).clicked() {
+                            actions.push(MenuAction::SetAudioInput(None));
+                            ui.close();
+                        }
+                        for (id, name) in &d.audio_in {
+                            if ui.add(egui::Button::selectable(d.audio_in_choice.as_deref() == Some(id), name)).clicked() {
+                                actions.push(MenuAction::SetAudioInput(Some(id.clone())));
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if ui.add(egui::Button::selectable(d.audio_in_choice.as_deref() == Some("off"), "No audio")).clicked() {
+                            actions.push(MenuAction::AudioOff);
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button("Audio output", |ui| {
+                        ui.set_min_width(300.0);
+                        if ui.add(egui::Button::selectable(d.audio_out_choice.is_none(), "System default")).clicked() {
+                            actions.push(MenuAction::SetAudioOutput(None));
+                            ui.close();
+                        }
+                        for (id, name) in &d.audio_out {
+                            if ui.add(egui::Button::selectable(d.audio_out_choice.as_deref() == Some(id), name)).clicked() {
+                                actions.push(MenuAction::SetAudioOutput(Some(id.clone())));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
                 ui.menu_button("Settings", |ui| {
                     ui.set_min_width(280.0);
                     ui.label(egui::RichText::new("When LookinGlass opens").weak());
