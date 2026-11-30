@@ -73,7 +73,7 @@ fullscreen.
 |---|---|
 | *(right-click, top)* | **Fullscreen ▸** (click: this display · hover: pick a display) · **Windowed ▸** (click: previous size · hover: 480p · SD … 2160p · 4K UHD content sizes) · **Center window** (C) |
 | **View** | the three window commands above (menu bar) · **Performance overlay** (P) · **Menu bar** (Alt) |
-| **Audio** | **Mute** (M) · **Volume** slider · **Input ▸** (capture card's audio, automatic · other inputs · no audio) · **Output ▸** (system default · devices) |
+| **Audio** | **Mute** (M) · **Volume** slider · **Prioritize low latency** / **Force A/V sync** · **Input ▸** (capture card's audio, automatic · other inputs · no audio) · **Output ▸** (system default · devices) |
 | **Capture** | **Video input ▸** · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) · **Print stats to log** (S) |
 | **Record** | start/stop recording (Alt+F9) · instant replay on/off · save replay (Alt+F10) · open recordings folder. The title shows a red timer while recording. |
 | **Settings** | *When LookinGlass opens*: remember last display, mode and size · fullscreen on main display · windowed on main display |
@@ -305,6 +305,20 @@ window closes.
     latency, underruns and trims.
 - **Options:** `--no-audio` turns it off; `--audio-input NAME` picks another
   input (it matches the card by name by default).
+- **A/V mode** (Audio menu, remembered):
+  - **Prioritize low latency** (default): each frame is shown the moment it
+    arrives. The audio trails the picture by the audio path's delay
+    (~57 ms here).
+  - **Force A/V sync**: frames are kept on the GPU (a ring of up to 16) and
+    each is presented at *capture time + audio latency − display latency*,
+    so picture and sound arrive together. The delay follows the audio
+    estimate by at most 0.25 ms per frame, so the picture never jumps.
+  - Measured on DP-6, VRR fullscreen:
+
+    | mode | picture | audio | gap | frame interval sd |
+    |---|---|---|---|---|
+    | low latency | 1.53 ms | 58.7 ms | 57 ms | 0.195 ms |
+    | A/V sync | 58.35 ms | 59.0 ms | **0.6 ms** | 0.208 ms |
 - **`switch2-audio`.** The old PipeWire loopback service also plays the card,
   so with both running you hear the audio twice. LookinGlass detects this and
   shows a warning in the bar. It also forces PipeWire's whole graph to

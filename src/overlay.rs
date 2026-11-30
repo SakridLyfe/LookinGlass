@@ -30,6 +30,8 @@ pub enum MenuAction {
     SetVolume(f32),
     SetLaunchMode(LaunchMode),
     ToggleMenuBar,
+    /// true = force A/V sync, false = prioritize low latency.
+    SetAvSync(bool),
     CenterWindow,
     TogglePerf,
     SetVideoDevice(String),
@@ -140,6 +142,8 @@ pub struct MenuInfo {
     pub menu_bar: bool,
     /// The menu-bar setting itself (for the View ▸ Menu bar tick).
     pub menu_bar_setting: bool,
+    /// A/V mode setting: force sync (true) or prioritize low latency.
+    pub av_sync: bool,
     /// Name of the main display (KDE's primary output), for labels.
     pub main_display: Option<String>,
 }
@@ -400,7 +404,15 @@ impl Overlay {
         }
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         log::trace!("egui: {} primitives, screen {:?}", prims.len(), self.ctx.content_rect());
-        self.pending = Some((prims, out.textures_delta, out.pixels_per_point));
+        // If the previous output was never painted (A/V sync mode can run the
+        // UI twice between presents), keep its texture updates: dropping them
+        // loses font-atlas glyphs and letters go missing.
+        let mut textures = out.textures_delta;
+        if let Some((_, mut old, _)) = self.pending.take() {
+            old.append(textures);
+            textures = old;
+        }
+        self.pending = Some((prims, textures, out.pixels_per_point));
         actions
     }
 
@@ -700,6 +712,21 @@ impl Menus<'_> {
             None => {
                 ui.label(egui::RichText::new("Audio is off").weak());
             }
+        }
+        ui.separator();
+        if ui
+            .add(egui::Button::selectable(!self.info.av_sync, "Prioritize low latency"))
+            .on_hover_text("Show each frame the moment it arrives. Audio trails the picture by the audio path's delay.")
+            .clicked()
+        {
+            self.act(ui, MenuAction::SetAvSync(false));
+        }
+        if ui
+            .add(egui::Button::selectable(self.info.av_sync, "Force A/V sync"))
+            .on_hover_text("Hold each frame so it reaches the screen together with its audio. Adds the audio path's delay to the picture.")
+            .clicked()
+        {
+            self.act(ui, MenuAction::SetAvSync(true));
         }
         ui.separator();
         ui.menu_button("Input", |ui| {

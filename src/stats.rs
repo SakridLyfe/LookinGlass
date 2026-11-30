@@ -32,6 +32,8 @@ pub struct Record {
     pub held_ns: u64,
     /// Estimated audio capture → speaker latency at this frame (ms; NaN = no audio).
     pub audio_ms: f32,
+    /// Time the frame waited for its A/V sync presentation slot (ns).
+    pub sync_ns: u64,
 }
 
 #[derive(Default)]
@@ -165,7 +167,8 @@ impl Stats {
         s += &d(&|r| Some(r.t_acquire as i64 - r.t_upload as i64)).row("uploaded -> image acquired");
         s += &d(&|r| Some(r.t_present as i64 - r.t_acquire as i64 - r.held_ns as i64)).row("acquired -> present done*");
         s += &d(&|r| Some(r.held_ns as i64)).row("phase-pacing hold");
-        s += &d(&|r| Some(r.t_present as i64 - r.t_dequeue as i64)).row("dequeue -> present done");
+        s += &d(&|r| Some(r.sync_ns as i64)).row("A/V sync wait");
+        s += &d(&|r| Some(r.t_present as i64 - r.t_dequeue as i64 - r.sync_ns as i64 - r.held_ns as i64)).row("dequeue -> present done*");
         s += &d(&|r| Some(r.t_present as i64 - r.t_capture as i64)).row("driver ts -> present done");
         s += &d(&|r| r.t_shown.map(|t| t as i64 - r.t_present as i64)).row("present done -> on screen");
         s += &d(&|r| r.t_shown.map(|t| t as i64 - r.t_capture as i64)).row("driver ts -> ON SCREEN");

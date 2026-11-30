@@ -138,6 +138,18 @@ fn parse_args() -> Result<Args> {
     Ok(a)
 }
 
+/// A frame uploaded to the GPU and waiting for its presentation time.
+struct Queued {
+    slot: usize,
+    sequence: u32,
+    generation: u64,
+    t_capture: u64,
+    t_dequeue: u64,
+    t_take: u64,
+    /// Present at (monotonic ns).
+    due: u64,
+}
+
 #[derive(Debug)]
 enum UserEvent {
     Frame,
@@ -154,6 +166,12 @@ struct App {
     feedback: Option<feedback::PresentFeedback>,
     feedback_desc: String,
     pacer: pacing::Pacer,
+    /// Frames waiting to be presented (A/V sync mode holds ~3 here).
+    queue: std::collections::VecDeque<Queued>,
+    /// Current A/V sync presentation delay after capture (ns).
+    sync_delay_ns: u64,
+    /// Recording start waiting for the first YUYV frame to be shown.
+    start_rec_after: Option<overlay::MenuAction>,
     /// Alt pressed with no other key since: releasing it toggles the menu bar.
     alt_alone: bool,
     /// (fullscreen, monitor) the pacer last learned on.
@@ -374,7 +392,7 @@ impl App {
         let app: Vec<f32> = r
             .iter()
             .filter(|x| x.t_shown.is_some())
-            .map(|x| ms(x.t_present as i64 - x.t_dequeue as i64 - x.held_ns as i64))
+            .map(|x| ms(x.t_present as i64 - x.t_dequeue as i64 - x.held_ns as i64 - x.sync_ns as i64))
             .collect();
         // Audio latency for the same frames (NaN when there's no audio).
         let audio: Vec<f32> = r.iter().filter(|x| x.t_shown.is_some()).map(|x| x.audio_ms).collect();
@@ -443,6 +461,14 @@ impl App {
         let audio_ok: Vec<f32> = audio.iter().copied().filter(|v| v.is_finite()).collect();
         let sync_ms = (!audio_ok.is_empty() && !latency.is_empty())
             .then(|| pct(&audio_ok, 0.5) - pct(&latency, 0.5));
+        rows.push((
+            "A/V mode".to_string(),
+            if self.av_sync() {
+                format!("force A/V sync · picture held {:.0} ms", self.sync_delay_ns as f64 / 1e6)
+            } else {
+                "prioritize low latency".to_string()
+            },
+        ));
         if let Some(d) = sync_ms {
             rows.push((
                 "A/V sync".to_string(),
@@ -646,6 +672,7 @@ impl App {
             perf: self.settings.get::<bool>("perf_overlay").unwrap_or(false).then(|| self.perf_data()),
             devices: self.device_menu(),
             menu_bar: self.menu_bar_shown(),
+            av_sync: self.settings.get::<String>("av_mode").as_deref() == Some("sync"),
             menu_bar_setting: self.menu_bar_setting(),
             main_display: main_display_name(),
             audio_note: self.audio_note.clone(),
@@ -696,6 +723,12 @@ impl App {
             SetVolume(v) => self.set_volume(v),
             CenterWindow => self.center_window(),
             ToggleMenuBar => self.toggle_menu_bar(),
+            SetAvSync(on) => {
+                self.settings.set("av_mode", if on { "sync" } else { "latency" });
+                self.settings.save();
+                self.sync_delay_ns = 0;
+                log::info!("A/V mode: {}", if on { "force A/V sync" } else { "prioritize low latency" });
+            }
             SetVideoDevice(path) => {
                 self.settings.set("video_device", &path);
                 self.settings.save();
@@ -932,6 +965,7 @@ impl App {
         let Some(frame) = self.mailbox.take() else { return };
         let t_take = now_ns();
         self.run_overlay(el);
+        let sync = self.av_sync();
         let Some(r) = self.renderer.as_mut() else { return };
 
         // Windowed and sized to the old source: follow the new source size.
@@ -951,19 +985,89 @@ impl App {
                 }
             }
         }
+        if self.last_format != Some(frame.format) {
+            // Ring textures are recreated for a new format: queued slots are gone.
+            self.queue.clear();
+        }
         self.last_format = Some(frame.format);
         // Recording waiting for YUYV: run it once this frame is shown.
-        let start_rec = if frame.format.pixel == capture::PixelFormat::Yuyv {
-            self.pending_rec.take().map(|(a, _)| a)
-        } else {
-            None
-        };
+        if frame.format.pixel == capture::PixelFormat::Yuyv {
+            if let Some((a, _)) = self.pending_rec.take() {
+                self.start_rec_after = Some(a);
+            }
+        }
 
-        r.upload(&frame);
-        let (sequence, generation, t_capture, t_dequeue) =
-            (frame.sequence, frame.generation, frame.t_capture, frame.t_dequeue);
-        drop(frame); // buffer goes back to the driver now
+        // Upload now (the V4L2 buffer goes straight back to the driver) and
+        // queue the frame for presentation: immediately in low-latency mode,
+        // or once its audio has caught up in A/V sync mode.
+        let slot = r.upload(&frame, if sync { render::RING } else { 1 });
+        let due = if sync { frame.t_capture + self.update_sync_delay() } else { t_take };
+        self.queue.push_back(Queued {
+            slot,
+            sequence: frame.sequence,
+            generation: frame.generation,
+            t_capture: frame.t_capture,
+            t_dequeue: frame.t_dequeue,
+            t_take,
+            due,
+        });
+        drop(frame);
+        // Never queue more than the ring can hold.
+        while self.queue.len() > render::RING - 2 {
+            self.queue.pop_front();
+            self.mailbox.counters.superseded.fetch_add(1, Ordering::Relaxed);
+        }
+        self.present_due();
+    }
 
+    /// A/V sync mode is on (and there is audio to sync to).
+    fn av_sync(&self) -> bool {
+        self.audio.is_some() && self.settings.get::<String>("av_mode").as_deref() == Some("sync")
+    }
+
+    /// How long after capture a frame should be presented so it reaches the
+    /// screen together with its audio. Follows the audio estimate gently
+    /// (≤ 0.25 ms per frame) so the picture never jumps.
+    fn update_sync_delay(&mut self) -> u64 {
+        let audio_ms = self.audio.as_ref().map_or(0.0, |a| a.shared.latency_us.load(Ordering::Relaxed) as f64 / 1000.0);
+        // Present → on screen, recent median, plus ~0.5 ms to render.
+        let mut pipe: Vec<f64> = self
+            .stats
+            .records
+            .iter()
+            .rev()
+            .take(120)
+            .filter_map(|r| r.t_shown.map(|t| (t as i64 - r.t_present as i64) as f64 / 1e6))
+            .collect();
+        pipe.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let pipe_ms = pipe.get(pipe.len() / 2).copied().unwrap_or(1.0) + 0.5;
+        let target = ((audio_ms - pipe_ms).clamp(0.0, 200.0) * 1e6) as i64;
+        let cur = self.sync_delay_ns as i64;
+        let step = 250_000i64;
+        self.sync_delay_ns = if cur == 0 { target } else { cur + (target - cur).clamp(-step, step) } as u64;
+        self.sync_delay_ns
+    }
+
+    /// Present the newest queued frame that is due; older due ones are
+    /// skipped. Called on every frame arrival and timer wake-up.
+    fn present_due(&mut self) {
+        let now = now_ns();
+        let mut pick: Option<Queued> = None;
+        while self.queue.front().is_some_and(|q| q.due <= now + 300_000) {
+            if pick.replace(self.queue.pop_front().unwrap()).is_some() {
+                self.mailbox.counters.superseded.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if let Some(q) = pick {
+            self.present_queued(q);
+        }
+    }
+
+    fn present_queued(&mut self, q: Queued) {
+        let sync = self.av_sync();
+        let Some(r) = self.renderer.as_mut() else { return };
+        r.select(q.slot);
+        let sync_ns = now_ns().saturating_sub(q.t_take);
         let tag = self.stats.records.len();
         let audio_ms = self
             .audio
@@ -993,11 +1097,13 @@ impl App {
             Ok(t) => {
                 self.last_present_ns = t.t_present;
                 self.stats.push(stats::Record {
-                    sequence,
-                    generation,
-                    t_capture,
-                    t_dequeue,
-                    t_take,
+                    sequence: q.sequence,
+                    generation: q.generation,
+                    t_capture: q.t_capture,
+                    t_dequeue: q.t_dequeue,
+                    t_take: q.t_take,
+                    // In sync mode the frame waited in the queue: count that
+                    // separately so "upload" stays the upload itself.
                     t_upload: t.t_upload,
                     t_acquire: t.t_acquire,
                     t_submit: t.t_submit,
@@ -1005,12 +1111,12 @@ impl App {
                     d_ms,
                     held_ns,
                     audio_ms,
+                    sync_ns: if sync { sync_ns } else { 0 },
                     ..Default::default()
                 });
             }
             Err(e) => log::warn!("render: {e:#}"),
         }
-
         if !self.dumped && self.stats.records.len() >= 30 {
             if let Some(path) = &self.args.dump {
                 self.dumped = true;
@@ -1021,7 +1127,7 @@ impl App {
             }
         }
         self.pump_feedback();
-        if let Some(a) = start_rec {
+        if let Some(a) = self.start_rec_after.take() {
             self.run_rec(a);
         }
     }
@@ -1368,12 +1474,15 @@ impl ApplicationHandler<UserEvent> for App {
                 self.cursor_hidden = true;
             }
         }
-        el.set_control_flow(ControlFlow::WaitUntil(
-            std::time::Instant::now()
-                + std::time::Duration::from_millis(
-                    if self.test_input.is_empty() && self.test_actions.is_empty() { 250 } else { 20 },
-                ),
-        ));
+        self.present_due();
+        let mut wait = std::time::Duration::from_millis(
+            if self.test_input.is_empty() && self.test_actions.is_empty() { 250 } else { 20 },
+        );
+        if let Some(q) = self.queue.front() {
+            // Wake exactly when the next queued frame is due.
+            wait = wait.min(std::time::Duration::from_nanos(q.due.saturating_sub(now_ns())));
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(std::time::Instant::now() + wait));
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
@@ -1530,6 +1639,9 @@ fn main() -> Result<()> {
         pacer: pacing::Pacer::new(false),
         pacer_state: None,
         alt_alone: false,
+        queue: Default::default(),
+        sync_delay_ns: 0,
+        start_rec_after: None,
         stats: stats::Stats::default(),
         fb_buf: Vec::new(),
         last_format: None,

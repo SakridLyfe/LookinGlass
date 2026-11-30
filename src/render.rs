@@ -18,11 +18,19 @@ pub struct RenderTimes {
     pub t_present: u64,
 }
 
+/// Uploaded frames kept on the GPU (A/V sync mode shows frames up to ~200 ms
+/// after capture, i.e. ~12 queued at 60 fps).
+pub const RING: usize = 16;
+
 struct SourceTextures {
     format: FrameFormat,
-    raw: wgpu::Texture,
+    /// Ring of raw uploads (created on demand) and their convert bind groups.
+    raw: Vec<wgpu::Texture>,
+    convert_bg: Vec<wgpu::BindGroup>,
+    next: usize,
+    /// Slot the next render converts.
+    current: usize,
     rgb: wgpu::Texture,
-    convert_bg: wgpu::BindGroup,
     blit_linear_bg: wgpu::BindGroup,
     blit_nearest_bg: wgpu::BindGroup,
 }
@@ -269,16 +277,6 @@ impl Renderer {
         if self.src.as_ref().is_some_and(|s| s.format == f) {
             return;
         }
-        let raw = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("raw"),
-            size: wgpu::Extent3d { width: f.stride, height: f.height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Uint,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
         let rgb = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rgb"),
             size: wgpu::Extent3d { width: f.width, height: f.height, depth_or_array_layers: 1 },
@@ -291,16 +289,7 @@ impl Renderer {
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let raw_view = raw.create_view(&Default::default());
         let rgb_view = rgb.create_view(&Default::default());
-        let convert_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("convert"),
-            layout: &self.convert_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&raw_view) },
-                wgpu::BindGroupEntry { binding: 1, resource: self.params.as_entire_binding() },
-            ],
-        });
         let blit_bg = |s: &wgpu::Sampler| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("blit"),
@@ -332,24 +321,79 @@ impl Renderer {
         let bytes: Vec<u8> = p.iter().flat_map(|v| v.to_ne_bytes()).collect();
         self.queue.write_buffer(&self.params, 0, &bytes);
         log::info!("renderer: source textures for {f}");
-        self.src = Some(SourceTextures { format: f, raw, rgb, convert_bg, blit_linear_bg, blit_nearest_bg });
+        self.src = Some(SourceTextures {
+            format: f,
+            raw: Vec::new(),
+            convert_bg: Vec::new(),
+            next: 0,
+            current: 0,
+            rgb,
+            blit_linear_bg,
+            blit_nearest_bg,
+        });
     }
 
-    /// Copy the frame into the GPU upload heap. The caller can drop the
-    /// frame (returning the V4L2 buffer) as soon as this returns.
-    pub fn upload(&mut self, frame: &Frame) {
+    /// Create ring slot `i` (raw texture + bind group) if it doesn't exist.
+    fn ensure_slot(&mut self, i: usize) {
+        let s = self.src.as_mut().unwrap();
+        while s.raw.len() <= i {
+            let f = s.format;
+            let raw = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("raw"),
+                size: wgpu::Extent3d { width: f.stride, height: f.height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Uint,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = raw.create_view(&Default::default());
+            let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("convert"),
+                layout: &self.convert_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: self.params.as_entire_binding() },
+                ],
+            });
+            s.raw.push(raw);
+            s.convert_bg.push(bg);
+        }
+    }
+
+    /// Show this uploaded frame on the next render.
+    pub fn select(&mut self, slot: usize) {
+        if let Some(s) = self.src.as_mut() {
+            if slot < s.raw.len() {
+                s.current = slot;
+            }
+        }
+    }
+
+    /// Copy the frame into the next ring slot and return the slot. The
+    /// caller can drop the frame (returning the V4L2 buffer) right after.
+    /// `ring` slots are used round-robin (1 = always the same slot).
+    pub fn upload(&mut self, frame: &Frame, ring: usize) -> usize {
         self.ensure_textures(frame.format);
+        let slot = {
+            let s = self.src.as_mut().unwrap();
+            let slot = s.next % ring.clamp(1, RING);
+            s.next = slot + 1;
+            slot
+        };
+        self.ensure_slot(slot);
         let s = self.src.as_ref().unwrap();
         let f = s.format;
         let data = frame.data.bytes();
         let need = (f.stride * f.height) as usize;
         if data.len() < need {
             log::warn!("short frame: {} < {need} bytes", data.len());
-            return;
+            return slot;
         }
         self.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &s.raw,
+                texture: &s.raw[slot],
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -358,6 +402,7 @@ impl Renderer {
             wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(f.stride), rows_per_image: Some(f.height) },
             wgpu::Extent3d { width: f.stride, height: f.height, depth_or_array_layers: 1 },
         );
+        slot
     }
 
     /// Viewport rectangle (x, y, w, h) and whether it is an exact 1:1 copy.
@@ -406,7 +451,7 @@ impl Renderer {
         t.t_acquire = now_ns();
         let view = st.texture.create_view(&Default::default());
         let mut enc = self.device.create_command_encoder(&Default::default());
-        if let Some(s) = &self.src {
+        if let Some(s) = self.src.as_ref().filter(|s| !s.convert_bg.is_empty()) {
             let rgb_view = s.rgb.create_view(&Default::default());
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -420,7 +465,7 @@ impl Renderer {
                     ..Default::default()
                 });
                 pass.set_pipeline(&self.convert_pipeline);
-                pass.set_bind_group(0, &s.convert_bg, &[]);
+                pass.set_bind_group(0, &s.convert_bg[s.current.min(s.convert_bg.len().saturating_sub(1))], &[]);
                 pass.draw(0..3, 0..1);
             }
             let (x, y, w, h, exact) = self.viewport(&s.format);
