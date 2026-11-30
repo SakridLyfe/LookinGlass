@@ -106,7 +106,14 @@ input profile (each menu says which profile).
   console (Ctrl+I), Console ▸ (connect/wake, pair, forget), Motion ▸ (gyro,
   invert, sensitivity, recenter), Buttons ▸ (Nintendo or Xbox-style layout),
   and **Controllers…**, a separate window with player slots, battery and
-  Identify. Motion and button settings follow the input profile. Plan and notes: [INPUT.md](INPUT.md).
+  Identify. Keyboard and mouse
+  can play too (Right Ctrl releases them), with every key changeable in the
+  **Key map…** window. It shows what each button does in the game, from a
+  control list: Breath of the Wild and Tears of the Kingdom are built in (with
+  suggested keys), your own go in `~/.config/lookinglass/controls/*.txt` (same
+  format as [packaging/controls](packaging/controls)), and names can be typed
+  in the window. All of these settings follow the game profile
+  (Input > Game). Plan and notes: [INPUT.md](INPUT.md).
 - **Performance overlay** (P). A top-left panel covering the last ~5 s.
   Settings ▸ Performance overlay picks how much it shows, like Steam's
   overlay levels: *Compact* (one line: fps, video latency, A/V offset),

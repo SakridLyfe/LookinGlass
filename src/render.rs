@@ -36,8 +36,10 @@ const INTER: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 pub const UI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// How the picture is scaled to the window/display.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub enum Upscaler {
     /// Bilinear (nearest when exactly 1:1).
+    #[cfg_attr(test, default)]
     Smooth,
     /// FSR 1 (EASU + RCAS) when enlarging; bilinear otherwise.
     Fsr,

@@ -5,6 +5,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// Where control lists of the user's own go (controls.rs).
+pub fn controls_dir() -> Option<PathBuf> {
+    Some(path()?.parent()?.join("controls"))
+}
+
 fn path() -> Option<PathBuf> {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let dir = if cfg!(windows) {
@@ -41,6 +46,10 @@ impl Settings {
 
     pub fn set(&mut self, key: &str, value: impl ToString) {
         self.map.insert(key.to_string(), value.to_string());
+    }
+
+    pub fn remove(&mut self, key: &str) {
+        self.map.remove(key);
     }
 
     pub fn save(&self) {

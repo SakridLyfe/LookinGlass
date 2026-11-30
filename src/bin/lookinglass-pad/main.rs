@@ -12,8 +12,8 @@
 //!   -> {"cmd":"wake"}                send the wake/connect signal for 10 s
 //!   -> {"cmd":"recenter"}            gyro: current orientation becomes forward
 //!   -> {"cmd":"identify"}            rumble and flash the controller
-//!   -> {"cmd":"kbm","enabled":true,"mouse":"hybrid|stick|gyro","aim_button":"ZL",
-//!       "stick_sens":0.25,"stick_deadzone":0.12,"stick_curve":1.0,"gyro_sens":0.05,"invert_y":false}
+//!   -> {"cmd":"kbm","enabled":true,"mouse":"hybrid|stick|gyro","aim_button":"ZL","bindings":"57:B 18:A",
+//!       "stick_sens":0.25,"stick_deadzone":0.15,"stick_curve":1.0,"gyro_sens":0.05,"invert_y":false}
 //!   -> {"cmd":"release"} / {"cmd":"capture"}   keyboard and mouse to the desktop / back
 //!   -> {"cmd":"focus","focused":true}  LookinGlass focus, every second (capture needs it)
 //!   -> {"cmd":"options","motion":true,"gyro_gain":1.0,"invert_pitch":false,"invert_yaw":false,"swap_ab":false}
@@ -28,6 +28,8 @@
 
 mod bt;
 mod kbm;
+#[path = "../../keymap.rs"]
+mod keymap;
 mod monitor;
 mod pad;
 mod proto;
@@ -143,10 +145,7 @@ impl Shared {
             "mouse": if k.mouse_is_gyro(self.pad.button_bits()) { "gyro" } else { "stick" },
             "focused": k.focused(),
             "held": k.held(),
-            "layout": kbm::layout()
-                .into_iter()
-                .map(|(keys, codes, what)| serde_json::json!({ "keys": keys, "codes": codes, "does": what }))
-                .collect::<Vec<_>>(),
+            "rebind": true,
             "keyboards": kb,
             "mice": mice,
         })
@@ -599,6 +598,9 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
                         _ => kbm::MouseMode::Hybrid,
                     };
                 }
+                if let Some(b) = v["bindings"].as_str() {
+                    c.bindings = kbm::bindings(&keymap::decode(b));
+                }
                 if let Some(b) = v["aim_button"].as_str().and_then(kbm::button) {
                     c.aim_button = b;
                 }
@@ -623,18 +625,6 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
                 }
                 if let Some(b) = v["invert_y"].as_bool() {
                     c.invert_y = b;
-                }
-                if let Some(x) = f("stick_smooth_ms", 0.0, 100.0) {
-                    c.stick_smooth_ms = x;
-                }
-                if let Some(x) = f("stick_hold_ms", 0.0, 150.0) {
-                    c.stick_hold_ms = x;
-                }
-                if let Some(x) = f("stick_boost", 0.0, 3.0) {
-                    c.stick_boost = x;
-                }
-                if let Some(x) = f("stick_brake", 0.0, 1.0) {
-                    c.stick_brake = x;
                 }
             }
             "focus" => sh.pad.kbm.set_focus(v["focused"].as_bool().unwrap_or(false)),

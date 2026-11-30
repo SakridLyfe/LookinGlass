@@ -1,8 +1,8 @@
 //! Keyboard and mouse as a Pro Controller 2 (INPUT.md phase 3).
 //!
 //! Keys map to buttons, WASD to the left stick (normalised diagonals, walk
-//! key), and the mouse either to the right stick (velocity -> deflection with
-//! a deadzone offset, curve and short hold) or to the controller's
+//! key), and the mouse either to the right stick (distance-preserving, through
+//! a model of the game's deadzone and response) or to the controller's
 //! orientation (gyro aim: yaw about world up, pitch about the controller's
 //! own x axis), or stick with gyro while the aim button is held.
 //!
@@ -25,7 +25,6 @@ const KEY_LEFTCTRL: u16 = 29;
 const KEY_LEFTALT: u16 = 56;
 const KEY_RIGHTCTRL: u16 = 97;
 const KEY_RIGHTALT: u16 = 100;
-const KEY_CAPSLOCK: u16 = 58;
 const BTN_LEFT: u16 = 272;
 const KEY_TAB: u16 = 15;
 const KEY_LEFTSHIFT: u16 = 42;
@@ -78,42 +77,24 @@ pub fn button(name: &str) -> Option<(usize, u8)> {
     })
 }
 
-/// Default PC-style layout (evdev codes).
-pub fn default_bindings() -> HashMap<u16, Out> {
-    let b = |n: &str| Out::Button(button(n).unwrap().0, button(n).unwrap().1);
-    HashMap::from([
-        (17, Out::Move(0, 1)),  // W
-        (30, Out::Move(-1, 0)), // A
-        (31, Out::Move(0, -1)), // S
-        (32, Out::Move(1, 0)),  // D
-        (KEY_LEFTALT, Out::Walk),
-        (KEY_CAPSLOCK, Out::ToggleMouse),
-        (57, b("B")),      // Space
-        (18, b("A")),      // E
-        (19, b("X")),      // R
-        (33, b("Y")),      // F
-        (16, b("L")),      // Q
-        (34, b("R")),      // G
-        (42, b("LS")),     // Left Shift
-        (46, b("RS")),     // C
-        (KEY_ESC, b("Plus")),
-        (15, b("Minus")),  // Tab
-        (35, b("Home")),   // H
-        (88, b("Capture")), // F12
-        (103, b("Up")),
-        (108, b("Down")),
-        (105, b("Left")),
-        (106, b("Right")),
-        (2, b("Up")),      // 1
-        (3, b("Right")),   // 2
-        (4, b("Down")),    // 3
-        (5, b("Left")),    // 4
-        (BTN_LEFT, b("ZR")),
-        (273, b("ZL")),    // right button
-        (274, b("RS")),    // middle
-        (275, b("L")),     // side (back)
-        (276, b("R")),     // extra (forward)
-    ])
+/// What an action id (keymap.rs) does.
+fn out(action: &str) -> Option<Out> {
+    Some(match action {
+        "MoveUp" => Out::Move(0, 1),
+        "MoveLeft" => Out::Move(-1, 0),
+        "MoveDown" => Out::Move(0, -1),
+        "MoveRight" => Out::Move(1, 0),
+        "Walk" => Out::Walk,
+        "ToggleMouse" => Out::ToggleMouse,
+        b => {
+            let (byte, bit) = button(b)?;
+            Out::Button(byte, bit)
+        }
+    })
+}
+
+pub fn bindings(m: &crate::keymap::Map) -> HashMap<u16, Out> {
+    m.iter().filter_map(|(k, a)| Some((*k, out(a)?))).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,19 +125,6 @@ pub struct Config {
     /// Degrees per mouse count in gyro mode.
     pub gyro_sens: f32,
     pub invert_y: bool,
-    /// Right-stick smoothing time constant (0 = off, the default).
-    pub stick_smooth_ms: f32,
-    /// The mouse counts as stopped this long after its last movement.
-    pub stick_hold_ms: f32,
-    /// Start boost: extra deflection when a movement begins (0 = off),
-    /// decaying over `stick_boost_ms`, to beat the game's deadzone and
-    /// camera ramp-up.
-    pub stick_boost: f32,
-    pub stick_boost_ms: f32,
-    /// Stop brake: a brief push the other way when the mouse stops (0 =
-    /// off), to cancel the game's camera easing-out.
-    pub stick_brake: f32,
-    pub stick_brake_ms: f32,
     /// Left-stick deflection while the walk key is held.
     pub walk: f32,
     pub bindings: HashMap<u16, Out>,
@@ -176,14 +144,8 @@ impl Default for Config {
             stick_catchup_ms: 12.0,
             gyro_sens: 0.05,
             invert_y: false,
-            stick_smooth_ms: 0.0,
-            stick_hold_ms: 20.0,
-            stick_boost: 0.5,
-            stick_boost_ms: 70.0,
-            stick_brake: 0.0,
-            stick_brake_ms: 30.0,
             walk: 0.45,
-            bindings: default_bindings(),
+            bindings: bindings(&crate::keymap::defaults()),
         }
     }
 }
@@ -194,13 +156,6 @@ struct State {
     /// Recent mouse movement (time, dx, dy), newest last.
     moves: std::collections::VecDeque<(Instant, i32, i32)>,
     last_sample: Option<Instant>,
-    /// Right-stick output (after smoothing).
-    smooth: (f32, f32),
-    /// The current movement began at (for the start boost).
-    move_start: Option<Instant>,
-    /// Last deflection while moving (for the stop brake).
-    last_out: (f32, f32),
-    brake: Option<(Instant, (f32, f32))>,
     /// Turning owed to the mouse, in seconds of full tilt (x, y up).
     owed: (f32, f32),
     /// Camera speed (fraction of full tilt, x, y) of the deflection last sent.
@@ -367,15 +322,9 @@ impl Kbm {
         if gyro {
             st.moves.clear();
             st.owed = (0.0, 0.0);
-            st.smooth = (0.0, 0.0);
-            st.move_start = None;
-            st.brake = None;
-        } else if let Some(out) = stick_owed(&cfg, &mut st, dt_ms) {
-            let a = if cfg.stick_smooth_ms <= 0.5 { 1.0 } else { 1.0 - (-dt_ms / cfg.stick_smooth_ms).exp() };
-            st.smooth = (st.smooth.0 + a * (out.0 - st.smooth.0), st.smooth.1 + a * (out.1 - st.smooth.1));
-            c.right = Some(st.smooth);
+            st.sending = (0.0, 0.0);
         } else {
-            st.smooth = (0.0, 0.0);
+            c.right = stick_owed(&cfg, &mut st, dt_ms);
         }
         c
     }
@@ -535,106 +484,6 @@ fn stick_owed(cfg: &Config, st: &mut State, dt_ms: f32) -> Option<(f32, f32)> {
     let s = cfg.stick_deadzone + (1.0 - cfg.stick_deadzone) * need.powf(1.0 / cfg.stick_curve.max(0.1));
     let s = s.min(1.0);
     Some((ox / m * s, oy / m * s))
-}
-
-/// Mouse movement -> right-stick deflection, or None when the stick should
-/// rest. (Speed-based; superseded by `stick_owed`.)
-///
-/// Speed is measured over an adaptive window: just the newest reports when the
-/// mouse moves fast (no added lag), stretching up to 30 ms for slow movement
-/// until there are enough counts for a steady reading (a slow mouse sends
-/// single counts, which per report would flicker between 0 and something).
-/// Output starts just past the game's deadzone; a decaying start boost beats
-/// the deadzone and the camera's ramp-up; an optional stop brake pushes the
-/// other way briefly to cancel the camera's easing-out.
-#[allow(dead_code)]
-fn stick_from_mouse(cfg: &Config, st: &mut State, now: Instant) -> Option<(f32, f32)> {
-    const MIN_COUNTS: i32 = 4;
-    const MIN_WINDOW_MS: f32 = 4.0;
-    const MAX_WINDOW_MS: f32 = 30.0;
-    let age = |t: Instant| now.saturating_duration_since(t).as_secs_f32() * 1000.0;
-    while st.moves.front().is_some_and(|m| age(m.0) > MAX_WINDOW_MS + cfg.stick_hold_ms) {
-        st.moves.pop_front();
-    }
-    let moving = st.moves.back().is_some_and(|m| age(m.0) <= cfg.stick_hold_ms.max(4.0));
-    if !moving {
-        // Just stopped: brake once, then rest.
-        if st.move_start.take().is_some() {
-            let (x, y) = st.last_out;
-            let m = (x * x + y * y).sqrt();
-            if cfg.stick_brake > 0.0 && m > cfg.stick_deadzone + 0.05 {
-                let b = (cfg.stick_deadzone + cfg.stick_brake * (m - cfg.stick_deadzone)).min(1.0);
-                let until = now + Duration::from_secs_f32(cfg.stick_brake_ms / 1000.0);
-                st.brake = Some((until, (-x / m * b, -y / m * b)));
-            }
-        }
-        st.moves.clear();
-        return match st.brake {
-            Some((until, v)) if now < until => Some(v),
-            _ => {
-                st.brake = None;
-                None
-            }
-        };
-    }
-    st.brake = None;
-    // Adaptive window, newest backwards.
-    let (mut sx, mut sy, mut span) = (0i32, 0i32, 0.0f32);
-    for &(t, dx, dy) in st.moves.iter().rev() {
-        let a = age(t);
-        if a > MAX_WINDOW_MS {
-            break;
-        }
-        sx += dx;
-        sy += dy;
-        span = a;
-        if sx.abs() + sy.abs() >= MIN_COUNTS && a >= MIN_WINDOW_MS {
-            break;
-        }
-    }
-    let span = span.max(MIN_WINDOW_MS);
-    let sy_sign = if cfg.invert_y { 1.0 } else { -1.0 }; // mouse down = +; stick up = +
-    let (vx, vy) = (sx as f32 / span * cfg.stick_sens, sy as f32 / span * cfg.stick_sens * sy_sign);
-    let m = (vx * vx + vy * vy).sqrt();
-    if m < 1e-5 {
-        return None;
-    }
-    let start = *st.move_start.get_or_insert(now);
-    let since = now.duration_since(start).as_secs_f32() * 1000.0;
-    let boost = 1.0 + cfg.stick_boost * (-since / cfg.stick_boost_ms.max(1.0)).exp();
-    let shaped = (m.min(1.0).powf(cfg.stick_curve) * boost).min(1.0);
-    let out = cfg.stick_deadzone + (1.0 - cfg.stick_deadzone) * shaped;
-    st.last_out = (vx / m * out, vy / m * out);
-    Some(st.last_out)
-}
-
-/// The layout for the Key map window: (keys label, evdev codes, what it does).
-pub fn layout() -> Vec<(&'static str, Vec<u16>, &'static str)> {
-    vec![
-        ("W A S D", vec![17, 30, 31, 32], "Left stick"),
-        ("Left Alt", vec![KEY_LEFTALT], "Walk (hold)"),
-        ("Mouse", vec![], "Right stick, gyro while aiming"),
-        ("Left click", vec![BTN_LEFT], "ZR"),
-        ("Right click", vec![273], "ZL (aim)"),
-        ("Middle click / C", vec![274, 46], "Right stick click"),
-        ("Left Shift", vec![42], "Left stick click"),
-        ("Space", vec![57], "B"),
-        ("E", vec![18], "A"),
-        ("R", vec![19], "X"),
-        ("F", vec![33], "Y"),
-        ("Q / Mouse back", vec![16, 275], "L"),
-        ("G / Mouse forward", vec![34, 276], "R"),
-        ("1 / Up", vec![2, 103], "D-pad up"),
-        ("2 / Right", vec![3, 106], "D-pad right"),
-        ("3 / Down", vec![4, 108], "D-pad down"),
-        ("4 / Left", vec![5, 105], "D-pad left"),
-        ("Esc", vec![KEY_ESC], "Plus"),
-        ("Tab", vec![15], "Minus"),
-        ("H", vec![35], "Home"),
-        ("F12", vec![88], "Capture"),
-        ("Caps Lock", vec![KEY_CAPSLOCK], "Swap mouse stick / gyro"),
-        ("Right Ctrl", vec![KEY_RIGHTCTRL], "Release / capture"),
-    ]
 }
 
 // ---------------------------------------------------------------- devices
@@ -803,6 +652,20 @@ mod tests {
     }
 
     #[test]
+    fn every_action_does_something() {
+        assert!(crate::keymap::ACTIONS.iter().all(|a| out(a.0).is_some()));
+        assert_eq!(bindings(&crate::keymap::defaults()).len(), crate::keymap::defaults().len());
+    }
+
+    #[test]
+    fn rebound_key_drives_its_new_button() {
+        let k = kbm_on();
+        k.cfg.lock().unwrap().bindings = bindings(&crate::keymap::decode("20:X"));
+        k.st.lock().unwrap().keys.extend([20u16, 57]); // T = X; Space is unbound now
+        assert_eq!(k.sample(Instant::now(), [0; 3]).buttons, [0x08, 0, 0]);
+    }
+
+    #[test]
     fn buttons_map() {
         let k = kbm_on();
         k.st.lock().unwrap().keys.extend([57u16, BTN_LEFT]); // Space = B, LMB = ZR
@@ -858,6 +721,17 @@ mod tests {
         assert!((delivered(&k, &fast) - want).abs() < want * 0.1, "{} vs {want}", delivered(&k, &fast));
         assert!(fast[20] > 0.99, "still at full tilt 100 ms after a 30 ms flick");
         assert_eq!(*fast.last().unwrap(), 0.0, "rests once caught up");
+    }
+
+    #[test]
+    fn aiming_mid_flick_leaves_nothing_owed() {
+        let k = stick_kbm();
+        let t0 = Instant::now();
+        run(&k, t0, 40, 1, 30, 40);
+        k.cfg.lock().unwrap().mode = MouseMode::Gyro;
+        k.sample(t0 + Duration::from_millis(45), [0; 3]);
+        k.cfg.lock().unwrap().mode = MouseMode::Stick;
+        assert_eq!(k.sample(t0 + Duration::from_millis(50), [0; 3]).right, None);
     }
 
     #[test]

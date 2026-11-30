@@ -55,8 +55,8 @@ pub struct KbmStatus {
     pub mice: u32,
     /// Evdev codes held now (for the Key map window).
     pub held: Vec<u16>,
-    /// (keys, codes, what it does), from the service.
-    pub layout: Vec<(String, Vec<u16>, String)>,
+    /// The service takes per-game bindings.
+    pub rebind: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -96,20 +96,7 @@ fn parse_json(line: &str) -> Option<ControllerStats> {
             keyboards: v["kbm"]["keyboards"].as_u64().unwrap_or(0) as u32,
             mice: v["kbm"]["mice"].as_u64().unwrap_or(0) as u32,
             held: v["kbm"]["held"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u16).collect()).unwrap_or_default(),
-            layout: v["kbm"]["layout"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .map(|e| {
-                            (
-                                e["keys"].as_str().unwrap_or("").to_string(),
-                                e["codes"].as_array().map(|c| c.iter().filter_map(|x| x.as_u64()).map(|x| x as u16).collect()).unwrap_or_default(),
-                                e["does"].as_str().unwrap_or("").to_string(),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            rebind: v["kbm"]["rebind"].as_bool().unwrap_or(false),
         },
         devices: v["devices"]
             .as_array()

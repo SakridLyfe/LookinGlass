@@ -117,6 +117,13 @@ pub struct InputInfo {
     pub mouse_curve: f32,
     pub mouse_catchup_ms: f32,
     pub mouse_max_owed: f32,
+    /// Control list in use ("none" or a list id), names the user changed, and
+    /// every list there is.
+    pub controls: String,
+    pub names: crate::controls::Names,
+    pub control_lists: std::sync::Arc<Vec<crate::controls::List>>,
+    /// Keyboard/mouse bindings of this game.
+    pub bindings: crate::keymap::Map,
 }
 
 impl InputInfo {
@@ -216,8 +223,10 @@ impl OverlayLevel {
 
 /// What LookinGlass does when it starts (Settings ▸ When LookinGlass opens).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub enum LaunchMode {
     /// Same display, fullscreen/windowed state and window size as last time.
+    #[cfg_attr(test, default)]
     Remember,
     /// Fullscreen on the main display.
     Fullscreen,
@@ -256,6 +265,7 @@ pub struct RecStatus {
 }
 
 /// Snapshot of app state the menu displays.
+#[cfg_attr(test, derive(Default))]
 pub struct MenuInfo {
     pub fullscreen: bool,
     pub source: Option<(u32, u32)>,
@@ -680,15 +690,6 @@ fn speaker_icon(ui: &mut egui::Ui, vol: f32, muted: bool) -> egui::Response {
 
 // ------------------------------------------------------------ controllers panel
 
-/// Stick speed setting (deflection per count/ms) as "full tilt at N counts/ms"
-/// and a rough hand speed at 1600 DPI.
-#[allow(dead_code)]
-fn full_tilt_label(sens: f32) -> String {
-    let counts = 1.0 / sens.max(1e-4);
-    let cm_s = counts * 1000.0 / 1600.0 * 2.54;
-    format!("{counts:.0} counts/ms (~{cm_s:.0} cm/s at 1600 DPI)")
-}
-
 fn response_label(c: f32) -> String {
     match c {
         c if (c - 1.0).abs() < 0.01 => "Linear".into(),
@@ -697,62 +698,197 @@ fn response_label(c: f32) -> String {
     }
 }
 
-#[allow(dead_code)]
-fn amount_label(v: f32) -> String {
-    if v < 0.01 { "Off".into() } else { format!("{:.0}%", v * 100.0) }
+/// Key map window state: the action waiting for a key, and what came in.
+#[derive(Default)]
+pub struct KeymapState {
+    pub learning: Option<&'static str>,
+    /// A key or mouse button pressed in the window while learning.
+    pub pressed: Option<u16>,
+    /// Where the cancel button is (points), so clicking it isn't bound.
+    pub cancel_rect: Option<egui::Rect>,
+    /// Editing the names in the "In game" column.
+    pub editing: bool,
+    /// Keys and aim button before the last bulk change, and whose they were.
+    undo: Option<(String, crate::keymap::Map, String)>,
+    note: String,
 }
 
-#[allow(dead_code)]
-fn smooth_label(ms: f32) -> String {
-    if ms < 0.5 { "Off".into() } else { format!("{ms:.0} ms") }
-}
-
-#[allow(dead_code)]
-fn curve_label(c: f32) -> String {
-    match c {
-        c if (c - 1.0).abs() < 0.01 => "Linear".into(),
-        c if (c - 0.5).abs() < 0.01 => "Square root (0.5)".into(),
-        c if c < 1.0 => format!("Lift slow moves ({c})"),
-        c => format!("Damp slow moves ({c})"),
-    }
-}
-
-/// Input ▸ Keyboard & mouse ▸ Key map…: every binding, lit while held.
-pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, actions: &mut Vec<MenuAction>) {
-    let _ = actions;
+/// Input > Keyboard & mouse > Key map…: every button, what it does in this
+/// game (control list or the user's own names) and its keys, lit while held.
+/// "+" adds a key (press it in this window); clicking a key removes it.
+pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actions: &mut Vec<MenuAction>) {
+    use crate::keymap;
     ui.style_mut().interaction.selectable_labels = false;
     let st = inp.stats.clone().unwrap_or_default();
     let k = &st.kbm;
+    let label = |id: &str| keymap::ACTIONS.iter().find(|a| a.0 == id).map_or("", |a| a.1);
+    let list = inp.control_lists.iter().find(|l| l.id == inp.controls);
+    let mut map = inp.bindings.clone();
+    let mut changed = false;
+    let mut aim = None;
+    if ks.undo.as_ref().is_some_and(|u| u.0 != inp.game) {
+        ks.undo = None;
+        ks.learning = None;
+        ks.note.clear();
+    }
+    if let (Some(code), Some(id)) = (ks.pressed.take(), ks.learning) {
+        ks.learning = None;
+        let name = keymap::key_name(code);
+        if keymap::reserved(code) {
+            ks.note = format!("{name} is reserved for releasing the keyboard and mouse");
+        } else {
+            ks.note = match map.insert(code, id) {
+                Some(old) if old != id => format!("{name} moved from {} to {}", label(old), label(id)),
+                _ => format!("{name} is now {}", label(id)),
+            };
+            changed = true;
+        }
+    }
+    ks.cancel_rect = None;
+
     let state = if !inp.kbm {
-        "Keyboard & mouse is off for this game (Input ▸ Keyboard & mouse)".to_string()
+        "Keyboard & mouse is off for this game"
+    } else if k.captured && k.mouse == "gyro" {
+        "Captured: mouse is the gyro"
     } else if k.captured {
-        format!("Captured · mouse is the {} · Right Ctrl releases", if k.mouse == "gyro" { "gyro" } else { "right stick" })
-    } else if k.released {
-        "Released to the desktop · Right Ctrl or click into LookinGlass to capture".into()
+        "Captured: mouse is the right stick"
     } else {
-        "Captured while LookinGlass is focused and sending to a connected console".into()
+        "Not captured: click into LookinGlass or press Right Ctrl"
     };
     ui.label(egui::RichText::new(format!("Game: {}", inp.game)).strong());
     ui.label(egui::RichText::new(state).weak());
+    if inp.available && !k.rebind {
+        ui.label(
+            egui::RichText::new("Changes need the updated bridge service: run ./install.sh --service")
+                .color(ui.visuals().warn_fg_color),
+        );
+    }
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("controls").selected_text(list.map_or("No control list", |l| l.title.as_str())).show_ui(ui, |ui| {
+            for (id, title) in std::iter::once(("none", "No control list"))
+                .chain(inp.control_lists.iter().map(|l| (l.id.as_str(), l.title.as_str())))
+            {
+                if ui.selectable_label(inp.controls == id, title).clicked() && inp.controls != id {
+                    actions.push(MenuAction::SetGame("controls", id.into()));
+                }
+            }
+        });
+        if let Some(l) = list.filter(|l| !l.keys.is_empty()) {
+            let aim_same = l.aim.as_ref().is_none_or(|a| *a == inp.aim_button);
+            if ui
+                .add_enabled(map != l.keys || !aim_same, egui::Button::new("Use suggested keys"))
+                .on_hover_text("Replace this game's keys (and aim button) with the list's layout. Undo is at the bottom.")
+                .clicked()
+            {
+                ks.undo = Some((inp.game.clone(), map.clone(), inp.aim_button.clone()));
+                map = l.keys.clone();
+                aim = l.aim.clone();
+                ks.learning = None;
+                ks.note = match &l.aim {
+                    Some(a) => format!("Suggested keys set; the mouse aims while {a} is held"),
+                    None => "Suggested keys set".into(),
+                };
+                changed = true;
+            }
+        }
+        ui.toggle_value(&mut ks.editing, "Edit names");
+    });
     ui.add_space(6.0);
+    let mut names = inp.names.clone();
+    let mut names_changed = false;
     let lit = egui::Color32::from_rgb(74, 222, 128);
-    egui::Grid::new("keymap").num_columns(2).spacing([18.0, 6.0]).striped(true).show(ui, |ui| {
-        for (keys, codes, does) in &k.layout {
-            let held = codes.iter().any(|c| k.held.contains(c))
-                || (keys == "Mouse" && k.captured && k.mouse == "gyro");
-            let key_text = egui::RichText::new(keys).monospace().size(13.0);
-            let key_text = if held { key_text.color(egui::Color32::BLACK).background_color(lit) } else { key_text };
-            ui.label(key_text);
-            let does_text = egui::RichText::new(does).size(13.0);
-            ui.label(if held { does_text.color(lit).strong() } else { does_text });
+    egui::Grid::new("keymap").num_columns(3).spacing([18.0, 4.0]).striped(true).show(ui, |ui| {
+        for h in ["Button", "In game", "Keys"] {
+            ui.label(egui::RichText::new(h).weak().small());
+        }
+        ui.end_row();
+        for (id, what) in keymap::ACTIONS {
+            let keys: Vec<u16> = map.iter().filter(|(_, a)| *a == id).map(|(c, _)| *c).collect();
+            let held = keys.iter().any(|c| k.held.contains(c));
+            let text = egui::RichText::new(*what).size(13.0);
+            ui.label(if held { text.color(lit).strong() } else { text });
+            let from_list = list.and_then(|l| l.names.get(id)).map_or("", String::as_str);
+            if ks.editing {
+                let mut t = names.get(id).cloned().unwrap_or_default();
+                if ui.add(egui::TextEdit::singleline(&mut t).hint_text(from_list).desired_width(180.0)).changed() {
+                    names.insert(id, t);
+                    names_changed = true;
+                }
+            } else {
+                let t = names.get(id).map_or(from_list, String::as_str);
+                let t = egui::RichText::new(t).size(13.0);
+                ui.label(if held { t.color(lit) } else { t });
+            }
+            ui.horizontal(|ui| {
+                for c in keys {
+                    let text = egui::RichText::new(keymap::key_name(c)).monospace().size(12.0);
+                    let mut b = egui::Button::new(if k.held.contains(&c) { text.color(egui::Color32::BLACK) } else { text });
+                    if k.held.contains(&c) {
+                        b = b.fill(lit);
+                    }
+                    if ui.add(b).on_hover_text("Click to remove").clicked() {
+                        map.remove(&c);
+                        ks.note = format!("{} removed from {what}", keymap::key_name(c));
+                        changed = true;
+                    }
+                }
+                if ks.learning == Some(*id) {
+                    let r = ui.button(egui::RichText::new("Press a key or mouse button (cancel)").color(lit).size(12.0));
+                    ks.cancel_rect = Some(r.rect);
+                    if r.clicked() {
+                        ks.learning = None;
+                    }
+                } else if ui.button(egui::RichText::new("+").size(12.0)).on_hover_text("Add a key").clicked() {
+                    ks.learning = Some(*id);
+                    ks.note.clear();
+                }
+            });
+            ui.end_row();
+        }
+        for (what, key) in [("Right stick / gyro aim", "Mouse"), ("Release / capture", "Right Ctrl"), ("Leave to the desktop", "Super, Alt+Tab")] {
+            ui.label(egui::RichText::new(what).size(13.0));
+            ui.label("");
+            ui.label(egui::RichText::new(key).monospace().size(12.0).weak());
             ui.end_row();
         }
     });
-    if k.layout.is_empty() {
-        ui.label(egui::RichText::new("Needs the updated bridge service: run ./install.sh --service").weak());
-    }
     ui.add_space(6.0);
-    ui.label(egui::RichText::new("Rebinding comes next.").weak().small());
+    ui.horizontal(|ui| {
+        if ui.add_enabled(map != keymap::defaults(), egui::Button::new("Reset to defaults")).clicked() {
+            ks.undo = Some((inp.game.clone(), map.clone(), inp.aim_button.clone()));
+            map = keymap::defaults();
+            ks.learning = None;
+            ks.note = "Default keys restored".into();
+            changed = true;
+        }
+        if ks.undo.is_some() && ui.button("Undo").clicked() {
+            if let Some((_, m, a)) = ks.undo.take() {
+                map = m;
+                aim = Some(a);
+                ks.note = "Keys put back".into();
+                changed = true;
+            }
+        }
+        // Always there, so a note doesn't change the window's height.
+        ui.label(egui::RichText::new(if ks.note.is_empty() { " " } else { &ks.note }).weak().small());
+    });
+    if changed {
+        actions.push(MenuAction::SetGame("bindings", keymap::encode(&map)));
+    }
+    if let Some(a) = aim {
+        actions.push(MenuAction::SetGame("aim_button", a));
+    }
+    if names_changed {
+        actions.push(MenuAction::SetGame("names", crate::controls::encode_names(&names)));
+    }
+}
+
+/// A submenu with a text box: clicks inside don't close it (egui menus close
+/// on any click by default); its items close it themselves.
+fn typing_submenu(ui: &mut egui::Ui, title: String, content: impl FnOnce(&mut egui::Ui)) {
+    let cfg = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    egui::containers::menu::SubMenuButton::new(title).config(cfg).ui(ui, content);
 }
 
 /// A small button with a painted up/down triangle (the bundled font has no
@@ -1266,7 +1402,7 @@ impl Menus<'_> {
     /// Input ▸ Game: game profiles (controller settings per game).
     fn game_menu(&mut self, ui: &mut egui::Ui) {
         let inp = &self.info.input;
-        ui.menu_button(format!("Game: {}", inp.game), |ui| {
+        typing_submenu(ui, format!("Game: {}", inp.game), |ui| {
             ui.set_min_width(280.0);
             ui.label(
                 egui::RichText::new("Keyboard & mouse, motion and button settings follow the game").weak().small(),
@@ -1410,7 +1546,7 @@ impl Menus<'_> {
                 self.act(ui, MenuAction::SetGame("mouse_invert_y", (!inp.mouse_invert_y).to_string()));
             }
             ui.separator();
-            if ui.button("Key map…").on_hover_text("A window listing every key, lit while held").clicked() {
+            if ui.button("Key map…").on_hover_text("Every action and its keys, lit while held; change them here").clicked() {
                 self.act(ui, MenuAction::ShowKeyMap(true));
             }
         });
@@ -1562,7 +1698,7 @@ impl Menus<'_> {
         ui.set_min_width(240.0);
         let info = self.info;
         let d = &info.devices;
-        ui.menu_button(format!("Input profile: {}", info.profile), |ui| {
+        typing_submenu(ui, format!("Input profile: {}", info.profile), |ui| {
             ui.set_min_width(280.0);
             ui.label(egui::RichText::new("Follow the profile: Picture scaling, HDR output, latency mode, audio buffer").weak().small());
             for p in &info.profiles {
@@ -1871,3 +2007,212 @@ const CURATED_RETRO: &[(&str, &str)] = &[
     ("CRT: Guest Advanced  · +1 ms", "crt/crt-guest-advanced.slangp"),
     ("CRT: Geom", "crt/crt-geom.slangp"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs frames of "Input > Game" with scripted events.
+    struct Rig {
+        ctx: egui::Context,
+        info: MenuInfo,
+        actions: Vec<MenuAction>,
+        texts: Vec<(String, egui::Rect)>,
+        time: f64,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let mut info = MenuInfo::default();
+            info.input.game = "Default".into();
+            info.input.games = vec!["Default".into(), "Mario".into()];
+            Rig { ctx: Default::default(), info, actions: Vec::new(), texts: Vec::new(), time: 0.0 }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.1;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let (info, actions) = (&self.info, &mut self.actions);
+            let out = self.ctx.run_ui(raw, |ui| {
+                ui.menu_button("Root", |ui| {
+                    Menus { info, monitors: &[], current: None, actions: &mut *actions }.game_menu(ui);
+                });
+            });
+            fn walk(s: &egui::Shape, v: &mut Vec<(String, egui::Rect)>) {
+                match s {
+                    egui::Shape::Text(t) => v.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+                    egui::Shape::Vec(x) => x.iter().for_each(|s| walk(s, v)),
+                    _ => {}
+                }
+            }
+            self.texts.clear();
+            for s in &out.shapes {
+                walk(&s.shape, &mut self.texts);
+            }
+        }
+
+        fn shown(&self, text: &str) -> Option<egui::Pos2> {
+            self.texts.iter().find(|t| t.0 == text).map(|t| t.1.center())
+        }
+
+        fn click(&mut self, text: &str) {
+            let pos = self.shown(text).unwrap_or_else(|| panic!("{text:?} not shown in {:?}", self.texts));
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                }]);
+            }
+            self.frame(vec![]);
+            self.frame(vec![]);
+        }
+
+        fn open_game_menu(&mut self) {
+            self.frame(vec![]);
+            self.click("Root");
+            self.click("Game: Default");
+        }
+    }
+
+    const HINT: &str = "New game (e.g. Zelda)";
+
+    #[test]
+    fn game_name_can_be_typed_and_added() {
+        let mut r = Rig::new();
+        r.open_game_menu();
+        r.click(HINT);
+        assert!(r.shown("Add").is_some(), "the menu stays open after clicking the box");
+        assert!(r.ctx.egui_wants_keyboard_input(), "the box has focus, so app shortcuts stay quiet");
+        r.frame(vec![egui::Event::Text("Quake".into())]);
+        r.frame(vec![]);
+        assert!(r.shown("Quake").is_some());
+        r.click("Add");
+        assert_eq!(r.actions, vec![MenuAction::AddGame("Quake".into())]);
+        assert!(r.shown("Add").is_none(), "adding closes the menu");
+    }
+
+    #[test]
+    fn enter_adds_the_game() {
+        let mut r = Rig::new();
+        r.open_game_menu();
+        r.click(HINT);
+        r.frame(vec![egui::Event::Text("Zelda".into())]);
+        r.frame(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        r.frame(vec![]);
+        assert_eq!(r.actions, vec![MenuAction::AddGame("Zelda".into())]);
+    }
+
+    #[test]
+    fn choosing_a_game_closes_the_menu() {
+        let mut r = Rig::new();
+        r.open_game_menu();
+        r.click("Mario");
+        assert_eq!(r.actions, vec![MenuAction::SelectGame("Mario".into())]);
+        assert!(r.shown("Add").is_none());
+    }
+
+    /// Draws the Key map window's contents with scripted clicks.
+    fn keymap_frame(
+        ctx: &egui::Context,
+        inp: &InputInfo,
+        ks: &mut KeymapState,
+        events: Vec<egui::Event>,
+    ) -> (Vec<MenuAction>, Vec<(String, egui::Rect)>) {
+        fn walk(s: &egui::Shape, v: &mut Vec<(String, egui::Rect)>) {
+            match s {
+                egui::Shape::Text(t) => v.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+                egui::Shape::Vec(x) => x.iter().for_each(|s| walk(s, v)),
+                _ => {}
+            }
+        }
+        let mut actions = Vec::new();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1400.0))),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| keymap_ui(ui, inp, ks, &mut actions));
+        let mut texts = Vec::new();
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut texts));
+        (actions, texts)
+    }
+
+    fn keymap_click(ctx: &egui::Context, inp: &InputInfo, ks: &mut KeymapState, text: &str) -> Vec<MenuAction> {
+        keymap_frame(ctx, inp, ks, vec![]);
+        let (_, texts) = keymap_frame(ctx, inp, ks, vec![]);
+        let pos = texts.iter().find(|t| t.0 == text).unwrap_or_else(|| panic!("{text:?} not shown")).1.center();
+        let mut all = keymap_frame(ctx, inp, ks, vec![egui::Event::PointerMoved(pos)]).0;
+        for pressed in [true, false] {
+            let ev = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            all.extend(keymap_frame(ctx, inp, ks, vec![ev]).0);
+        }
+        all
+    }
+
+    #[test]
+    fn key_map_shows_game_actions_and_sets_suggested_keys_with_undo() {
+        use crate::{controls, keymap};
+        let lists = std::sync::Arc::new(controls::load(None));
+        let botw = lists.iter().find(|l| l.id == "botw").unwrap().clone();
+        let mut inp = InputInfo {
+            game: "BotW".into(),
+            controls: "botw".into(),
+            names: controls::Names::from([("Y", "Swing".to_string())]),
+            control_lists: lists,
+            aim_button: "ZL".into(),
+            bindings: keymap::defaults(),
+            ..Default::default()
+        };
+        let (ctx, mut ks) = (egui::Context::default(), KeymapState::default());
+        keymap_frame(&ctx, &inp, &mut ks, vec![]);
+        let texts: Vec<String> = keymap_frame(&ctx, &inp, &mut ks, vec![]).1.into_iter().map(|t| t.0).collect();
+        for t in ["In game", "Jump", "Space", "Swing"] {
+            assert!(texts.iter().any(|x| x == t), "{t} not shown");
+        }
+        assert!(!texts.iter().any(|x| x == "Attack"), "the user's own name wins");
+
+        let a = keymap_click(&ctx, &inp, &mut ks, "Use suggested keys");
+        assert_eq!(
+            a,
+            vec![MenuAction::SetGame("bindings", keymap::encode(&botw.keys)), MenuAction::SetGame("aim_button", "ZR".into())]
+        );
+        inp.bindings = botw.keys.clone();
+        inp.aim_button = "ZR".into();
+        let a = keymap_click(&ctx, &inp, &mut ks, "Undo");
+        assert_eq!(
+            a,
+            vec![
+                MenuAction::SetGame("bindings", keymap::encode(&keymap::defaults())),
+                MenuAction::SetGame("aim_button", "ZL".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pressed_key_is_bound_to_the_waiting_action() {
+        use crate::keymap;
+        let inp = InputInfo { bindings: keymap::defaults(), ..Default::default() };
+        let (ctx, mut ks) = (egui::Context::default(), KeymapState { learning: Some("X"), pressed: Some(57), ..Default::default() });
+        let mut want = keymap::defaults();
+        want.insert(57, "X");
+        assert_eq!(keymap_frame(&ctx, &inp, &mut ks, vec![]).0, vec![MenuAction::SetGame("bindings", keymap::encode(&want))]);
+        // Right Ctrl releases the mouse: never bindable.
+        ks.learning = Some("X");
+        ks.pressed = Some(97);
+        assert!(keymap_frame(&ctx, &inp, &mut ks, vec![]).0.is_empty());
+    }
+}

@@ -7,9 +7,11 @@ mod audio;
 mod capture;
 mod clock;
 mod controller;
+mod controls;
 mod feedback;
 #[cfg(target_os = "linux")]
 mod hdrmode;
+mod keymap;
 mod overlay;
 mod panel;
 #[cfg(target_os = "linux")]
@@ -200,6 +202,8 @@ struct App {
     controller: std::cell::RefCell<controller::ControllerReader>,
     /// Pop-out windows (Controllers, Key map).
     panels: Vec<panel::PanelWindow>,
+    /// Game control lists (Key map window).
+    control_lists: Arc<Vec<controls::List>>,
     /// The main window has keyboard focus (keyboard/mouse capture follows it).
     focused: bool,
     /// Pointer hidden because keyboard/mouse are captured.
@@ -502,6 +506,16 @@ impl App {
             .or_else(|| self.pget(key))
     }
 
+    /// Control list of this game: the chosen one ("none" = no list), else one
+    /// that fits the game's name. Not inherited from another game.
+    fn controls_id(&self) -> String {
+        let g = self.game();
+        self.settings
+            .get::<String>(&format!("g:{g}:controls"))
+            .or_else(|| controls::for_game(&self.control_lists, &g).map(|l| l.id.clone()))
+            .unwrap_or_else(|| "none".into())
+    }
+
     fn gset(&mut self, key: &str, value: impl ToString) {
         let g = self.game();
         self.settings.set(&format!("g:{g}:{key}"), value);
@@ -531,6 +545,10 @@ impl App {
             mouse_curve: self.gget("mouse_game_curve").unwrap_or(1.0),
             mouse_catchup_ms: self.gget("mouse_catchup_ms").unwrap_or(12.0),
             mouse_max_owed: self.gget("mouse_max_owed").unwrap_or(0.5),
+            controls: self.controls_id(),
+            names: self.settings.get::<String>(&format!("g:{}:names", self.game())).map_or_else(Default::default, |n| controls::decode_names(&n)),
+            control_lists: self.control_lists.clone(),
+            bindings: self.gget::<String>("bindings").map_or_else(keymap::defaults, |b| keymap::decode(&b)),
         }
     }
 
@@ -562,6 +580,7 @@ impl App {
             "stick_curve": i.mouse_curve,
             "stick_catchup_ms": i.mouse_catchup_ms,
             "stick_max_owed": i.mouse_max_owed,
+            "bindings": keymap::encode(&i.bindings),
         });
         let key = (c.generation(), format!("{opts}{kbm}"));
         if self.pad_sent.as_ref() != Some(&key) && c.send(opts) && c.send(kbm) {
@@ -1290,9 +1309,15 @@ impl App {
                 if !name.is_empty() && !self.games().contains(&name) {
                     // Start from the current game's settings.
                     for k in GAME_KEYS {
-                        if let Some(v) = self.gget::<String>(k) {
-                            self.settings.set(&format!("g:{name}:{k}"), v);
+                        let key = format!("g:{name}:{k}");
+                        match self.gget::<String>(k) {
+                            Some(v) => self.settings.set(&key, v),
+                            None => self.settings.remove(&key), // left by a removed game
                         }
+                    }
+                    // Button names belong to one game: never copied.
+                    for k in ["controls", "names"] {
+                        self.settings.remove(&format!("g:{name}:{k}"));
                     }
                     let mut list: Vec<String> = self.games().into_iter().skip(1).collect();
                     list.push(name.clone());
@@ -1314,7 +1339,11 @@ impl App {
             }
             KbmRelease(r) => self.pad_cmd(if r { "release" } else { "capture" }),
             ShowControllers(v) => self.show_panel(el, panel::PanelKind::Controllers, v),
-            ShowKeyMap(v) => self.show_panel(el, panel::PanelKind::KeyMap, v),
+            ShowKeyMap(v) => {
+                // Pick up edited control lists.
+                self.control_lists = Arc::new(controls::load(settings::controls_dir().as_deref()));
+                self.show_panel(el, panel::PanelKind::KeyMap, v);
+            }
             SetControllerLevel(l) => self.set_overlay_levels(None, Some(l)),
             SetLaunchMode(m) => {
                 self.settings.set("launch_mode", m.as_str());
@@ -2201,7 +2230,8 @@ fn summary_path() -> Option<std::path::PathBuf> {
 }
 
 /// Settings that belong to a game profile (copied when adding a game).
-const GAME_KEYS: [&str; 15] = [
+const GAME_KEYS: [&str; 16] = [
+    "bindings",
     "gyro",
     "gyro_gain",
     "gyro_invert_pitch",
@@ -2281,6 +2311,7 @@ fn main() -> Result<()> {
         stats: stats::Stats::default(),
         controller: std::cell::RefCell::new(controller::ControllerReader::with_service()),
         panels: Vec::new(),
+        control_lists: Arc::new(controls::load(settings::controls_dir().as_deref())),
         focused: true,
         kbm_cursor_hidden: false,
         last_focus_sent: None,

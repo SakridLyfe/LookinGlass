@@ -82,8 +82,9 @@ Modelled on Steam's controller order and DSX:
    vibration data).
 3. **Keyboard and mouse** (working 2026-11-30: capture that follows
    LookinGlass focus, Super/Alt+Tab pass-through, game profiles, Key map
-   window, gyro/stick/hybrid mouse). Left: key rebinding per game, and
-   automatic calibration of the stick model from the video.
+   window, gyro/stick/hybrid mouse). Keys are rebound per game in the Key map
+   window (src/keymap.rs holds actions and defaults). Left: automatic
+   calibration of the stick model from the video.
 4. **Several controllers.** Each emulated Pro Controller needs its own
    Bluetooth identity. Test whether the RTL8761B can run several peripheral
    links with separate (random static) addresses from one adapter; otherwise
