@@ -1,8 +1,15 @@
 //! wgpu renderer: Vulkan on Linux (native Wayland surface), D3D12/Vulkan on
-//! Windows. Two tiny passes per frame:
-//!   1. convert: raw capture bytes -> RGBA8 at source resolution
-//!   2. blit:    RGBA8 -> swapchain, 1:1 (nearest) when the window matches the
-//!      source, aspect-correct fit (bilinear) otherwise.
+//! Windows. Per frame:
+//!   1. convert: raw capture bytes -> 10-bit RGB at source resolution
+//!      (SDR as is; HDR10 passed through as PQ, or tonemapped to SDR when
+//!      the swapchain can't do HDR)
+//!   2. blit:    -> swapchain, 1:1 (nearest) when the window matches the
+//!      source, aspect-correct fit (bilinear) otherwise
+//!   3. ui:      overlay/menus (egui, RGBA8 offscreen) blended on top,
+//!      converted to PQ at SDR white on an HDR10 swapchain
+//!
+//! HDR output: an `Rgb10a2Unorm` swapchain in `Bt2100Pq` (HDR10) when the
+//! source is HDR10 and the surface supports it (KWin + NVIDIA does).
 
 use crate::capture::{Frame, FrameFormat, PixelFormat, YuvMatrix};
 use crate::clock::now_ns;
@@ -21,6 +28,14 @@ pub struct RenderTimes {
 /// Uploaded frames kept on the GPU (A/V sync mode shows frames up to ~200 ms
 /// after capture, i.e. ~12 queued at 60 fps).
 pub const RING: usize = 16;
+
+/// Intermediate (converted) picture format: 10 bits per channel, so PQ and
+/// tonemapped values keep their precision.
+const INTER: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+/// egui renders into this (premultiplied, sRGB-encoded values).
+pub const UI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// SDR reference white on HDR output (ITU-R BT.2408).
+const SDR_WHITE_NITS: f32 = 203.0;
 
 struct SourceTextures {
     format: FrameFormat,
@@ -45,6 +60,17 @@ pub struct Renderer {
     blit_pipeline: wgpu::RenderPipeline,
     convert_bgl: wgpu::BindGroupLayout,
     blit_bgl: wgpu::BindGroupLayout,
+    blit_sm: wgpu::ShaderModule,
+    ui_sm: wgpu::ShaderModule,
+    ui_bgl: wgpu::BindGroupLayout,
+    ui_pipeline: wgpu::RenderPipeline,
+    ui_params: wgpu::Buffer,
+    /// Offscreen UI target (sized to the swapchain) and its bind group.
+    ui_target: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup, (u32, u32))>,
+    /// SDR swapchain format, and whether HDR10 output is possible.
+    sdr_format: wgpu::TextureFormat,
+    hdr_supported: bool,
+    hdr_out: bool,
     params: wgpu::Buffer,
     linear: wgpu::Sampler,
     nearest: wgpu::Sampler,
@@ -62,6 +88,43 @@ pub fn parse_present_mode(s: &str) -> Option<wgpu::PresentMode> {
         "mailbox" => wgpu::PresentMode::Mailbox,
         "immediate" => wgpu::PresentMode::Immediate,
         _ => return None,
+    })
+}
+
+fn make_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    sm: &wgpu::ShaderModule,
+    fs: &str,
+    bgl: &wgpu::BindGroupLayout,
+    target: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(bgl)],
+        ..Default::default()
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: sm,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: sm,
+            entry_point: Some(fs),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format: target, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
     })
 }
 
@@ -93,6 +156,9 @@ impl Renderer {
         .context("request_device")?;
 
         let caps = surface.get_capabilities(&adapter);
+        for fc in &caps.format_capabilities {
+            log::debug!("surface format {:?}: color spaces {:?}", fc.format, fc.color_spaces);
+        }
         // Non-sRGB swapchain: capture data is already gamma-encoded, so we want
         // bytes to pass straight through.
         let format = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm]
@@ -168,6 +234,50 @@ impl Renderer {
                 },
             ],
         });
+        let hdr_supported = caps.format_capabilities.iter().any(|fc| {
+            fc.format == wgpu::TextureFormat::Rgb10a2Unorm && fc.color_spaces.contains(wgpu::SurfaceColorSpaces::BT2100_PQ)
+        });
+        let ui_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ui"),
+            source: wgpu::ShaderSource::Wgsl(format!("{common}\n{}", include_str!("ui.wgsl")).into()),
+        });
+        let ui_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ui"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let ui_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ui params"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("blit"),
             entries: &[
@@ -190,41 +300,17 @@ impl Renderer {
             ],
         });
 
-        let pipeline = |label, sm: &wgpu::ShaderModule, fs, bgl: &wgpu::BindGroupLayout, target| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: &[Some(bgl)],
-                ..Default::default()
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: sm,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: sm,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let convert_pipeline =
-            pipeline("convert", &convert_sm, "fs_convert", &convert_bgl, wgpu::TextureFormat::Rgba8Unorm);
-        let blit_pipeline = pipeline("blit", &blit_sm, "fs_blit", &blit_bgl, format);
+        let convert_pipeline = make_pipeline(&device, "convert", &convert_sm, "fs_convert", &convert_bgl, INTER, None);
+        let blit_pipeline = make_pipeline(&device, "blit", &blit_sm, "fs_blit", &blit_bgl, format, None);
+        let ui_pipeline = make_pipeline(
+            &device,
+            "ui",
+            &ui_sm,
+            "fs_ui",
+            &ui_bgl,
+            format,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
 
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
@@ -254,6 +340,15 @@ impl Renderer {
             blit_pipeline,
             convert_bgl,
             blit_bgl,
+            blit_sm,
+            ui_sm,
+            ui_bgl,
+            ui_pipeline,
+            ui_params,
+            ui_target: None,
+            sdr_format: format,
+            hdr_supported,
+            hdr_out: false,
             params,
             linear,
             nearest,
@@ -283,7 +378,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format: INTER,
             usage: wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC,
@@ -302,24 +397,7 @@ impl Renderer {
         };
         let blit_linear_bg = blit_bg(&self.linear);
         let blit_nearest_bg = blit_bg(&self.nearest);
-        let p: [u32; 8] = [
-            f.width,
-            f.height,
-            match f.pixel {
-                PixelFormat::Bgr24 => 0,
-                PixelFormat::Yuyv => 1,
-            },
-            f.full_range as u32,
-            match f.matrix {
-                YuvMatrix::Bt601 => 0,
-                YuvMatrix::Bt709 => 1,
-            },
-            0,
-            0,
-            0,
-        ];
-        let bytes: Vec<u8> = p.iter().flat_map(|v| v.to_ne_bytes()).collect();
-        self.queue.write_buffer(&self.params, 0, &bytes);
+        self.write_params(f);
         log::info!("renderer: source textures for {f}");
         self.src = Some(SourceTextures {
             format: f,
@@ -331,6 +409,94 @@ impl Renderer {
             blit_linear_bg,
             blit_nearest_bg,
         });
+    }
+
+    fn write_params(&self, f: FrameFormat) {
+        let p: [u32; 8] = [
+            f.width,
+            f.height,
+            match f.pixel {
+                PixelFormat::Bgr24 => 0,
+                PixelFormat::Yuyv => 1,
+            },
+            f.full_range as u32,
+            match f.matrix {
+                YuvMatrix::Bt601 => 0,
+                YuvMatrix::Bt709 => 1,
+                YuvMatrix::Bt2020 => 2,
+            },
+            f.hdr as u32,
+            self.hdr_out as u32,
+            0,
+        ];
+        let bytes: Vec<u8> = p.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        self.queue.write_buffer(&self.params, 0, &bytes);
+    }
+
+    pub fn hdr_supported(&self) -> bool {
+        self.hdr_supported
+    }
+
+    pub fn hdr_out(&self) -> bool {
+        self.hdr_out
+    }
+
+    /// Switch the swapchain between SDR and HDR10 (PQ, BT.2020). Rebuilds
+    /// the pipelines that draw into it. Returns whether HDR is now on.
+    pub fn set_hdr_out(&mut self, on: bool) -> bool {
+        let on = on && self.hdr_supported;
+        if on == self.hdr_out {
+            return on;
+        }
+        self.hdr_out = on;
+        self.config.format = if on { wgpu::TextureFormat::Rgb10a2Unorm } else { self.sdr_format };
+        self.config.color_space = if on { wgpu::SurfaceColorSpace::Bt2100Pq } else { Default::default() };
+        self.surface.configure(&self.device, &self.config);
+        let f = self.config.format;
+        self.blit_pipeline = make_pipeline(&self.device, "blit", &self.blit_sm, "fs_blit", &self.blit_bgl, f, None);
+        self.ui_pipeline = make_pipeline(
+            &self.device,
+            "ui",
+            &self.ui_sm,
+            "fs_ui",
+            &self.ui_bgl,
+            f,
+            Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        );
+        if let Some(s) = &self.src {
+            self.write_params(s.format);
+        }
+        log::info!("output: {}", if on { "HDR10 (Rgb10a2Unorm, BT.2100 PQ)" } else { "SDR" });
+        on
+    }
+
+    /// Offscreen UI texture at the swapchain size.
+    fn ensure_ui_target(&mut self) {
+        let size = (self.config.width, self.config.height);
+        if self.ui_target.as_ref().is_some_and(|t| t.3 == size) {
+            return;
+        }
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ui"),
+            size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: UI_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ui"),
+            layout: &self.ui_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.nearest) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.ui_params.as_entire_binding() },
+            ],
+        });
+        self.ui_target = Some((tex, view, bg, size));
     }
 
     /// Create ring slot `i` (raw texture + bind group) if it doesn't exist.
@@ -430,9 +596,6 @@ impl Renderer {
         &self.device
     }
 
-    pub fn surface_format(&self) -> wgpu::TextureFormat {
-        self.config.format
-    }
 
     pub fn render(
         &mut self,
@@ -496,7 +659,27 @@ impl Renderer {
             });
         }
         if let Some(o) = overlay {
-            o.paint(&self.device, &self.queue, &mut enc, &view, (self.config.width, self.config.height));
+            self.ensure_ui_target();
+            let (w, h) = (self.config.width, self.config.height);
+            let mut up = [0u8; 16];
+            up[0..4].copy_from_slice(&(self.hdr_out as u32).to_ne_bytes());
+            up[4..8].copy_from_slice(&SDR_WHITE_NITS.to_ne_bytes());
+            self.queue.write_buffer(&self.ui_params, 0, &up);
+            let (_, ui_view, ui_bg, _) = self.ui_target.as_ref().unwrap();
+            o.paint(&self.device, &self.queue, &mut enc, ui_view, (w, h));
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ui composite"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.ui_pipeline);
+            pass.set_bind_group(0, ui_bg, &[]);
+            pass.draw(0..3, 0..1);
         }
         self.queue.submit([enc.finish()]);
         t.t_submit = now_ns();
@@ -544,7 +727,9 @@ impl Renderer {
         for y in 0..h as usize {
             let r = &data[y * row as usize..][..w as usize * 4];
             for px in r.chunks_exact(4) {
-                out.extend_from_slice(&px[..3]);
+                // Rgb10a2Unorm: R in bits 0-9, G 10-19, B 20-29 → 8-bit.
+                let v = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                out.extend_from_slice(&[((v & 0x3ff) >> 2) as u8, (((v >> 10) & 0x3ff) >> 2) as u8, (((v >> 20) & 0x3ff) >> 2) as u8]);
             }
         }
         std::fs::write(path, out)?;

@@ -325,6 +325,7 @@ impl V4l2Source {
                 pixel: PixelFormat::Bgr24,
                 matrix: YuvMatrix::Bt709,
                 full_range: true,
+                hdr: false,
                 rate_mhz: 0,
             },
             fd,
@@ -355,6 +356,7 @@ impl V4l2Source {
         // ycbcr_enc: 1 = 601, 2 = 709; default follows the colorspace
         // (3 = REC709, everything else we see here = 601 per V4L2 rules).
         let matrix = match (p.ycbcr_enc, p.colorspace) {
+            (6, _) | (_, 10) => YuvMatrix::Bt2020,
             (2, _) => YuvMatrix::Bt709,
             (1, _) => YuvMatrix::Bt601,
             (_, 3) => YuvMatrix::Bt709,
@@ -379,6 +381,8 @@ impl V4l2Source {
             pixel,
             matrix,
             full_range,
+            // colorspace 10 = BT.2020, xfer_func 5 = SMPTE 2084 (PQ)
+            hdr: p.colorspace == 10 && p.xfer_func == 5,
             rate_mhz,
         })
     }

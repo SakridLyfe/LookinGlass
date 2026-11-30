@@ -1,0 +1,5 @@
+# Let members of `wheel` switch the Elgato sc0710 driver between hardware
+# HDR→SDR tonemapping and HDR10 passthrough (used by LookinGlass's HDR
+# output). Applies whenever the sc0710 module is loaded.
+ACTION=="add", SUBSYSTEM=="module", KERNEL=="sc0710", \
+  RUN+="/bin/sh -c 'chgrp wheel /sys/module/sc0710/parameters/hw_tonemap /sys/module/sc0710/parameters/sw_tonemap && chmod g+w /sys/module/sc0710/parameters/hw_tonemap /sys/module/sc0710/parameters/sw_tonemap'"

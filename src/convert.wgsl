@@ -1,5 +1,5 @@
 // Pass 1 (convert): raw capture bytes (R8Uint, one texel per byte, width =
-// stride) -> RGBA8 texture at source size. Pass 2 (blit): RGBA8 -> swapchain,
+// stride) -> 10-bit RGB texture at source size (SDR, PQ, or tonemapped). Pass 2 (blit): RGBA8 -> swapchain,
 // drawn into the fit/1:1 viewport.
 
 struct Params {
@@ -7,9 +7,9 @@ struct Params {
     src_h: u32,
     mode: u32,       // 0 = BGR24, 1 = YUYV
     full_range: u32, // 1 = full, 0 = limited (16-235 / 16-240)
-    matrix: u32,     // 0 = BT.601, 1 = BT.709
-    _p0: u32,
-    _p1: u32,
+    matrix: u32,     // 0 = BT.601, 1 = BT.709, 2 = BT.2020
+    hdr_in: u32,     // 1 = source is HDR10 (PQ, BT.2020)
+    hdr_out: u32,    // 1 = swapchain is HDR10: pass PQ through
     _p2: u32,
 };
 
@@ -35,12 +35,61 @@ fn yuv_to_rgb(y8: f32, u8: f32, v8: f32) -> vec3f {
         cr = (v8 - 128.0) / 224.0;
     }
     var rgb: vec3f;
-    if (p.matrix == 1u) {
+    if (p.matrix == 2u) {
+        rgb = vec3f(y + 1.4746 * cr, y - 0.16455 * cb - 0.57135 * cr, y + 1.8814 * cb);
+    } else if (p.matrix == 1u) {
         rgb = vec3f(y + 1.5748 * cr, y - 0.187324 * cb - 0.468124 * cr, y + 1.8556 * cb);
     } else {
         rgb = vec3f(y + 1.402 * cr, y - 0.344136 * cb - 0.714136 * cr, y + 1.772 * cb);
     }
     return clamp(rgb, vec3f(0.0), vec3f(1.0));
+}
+
+// ---- HDR10 → SDR (used when the source is HDR but the display path isn't)
+
+// SMPTE ST 2084 (PQ) signal [0,1] → luminance in nits.
+fn pq_to_nits(e: vec3f) -> vec3f {
+    let m1 = 0.1593017578125;
+    let m2 = 78.84375;
+    let c1 = 0.8359375;
+    let c2 = 18.8515625;
+    let c3 = 18.6875;
+    let ep = pow(max(e, vec3f(0.0)), vec3f(1.0 / m2));
+    let num = max(ep - c1, vec3f(0.0));
+    let den = c2 - c3 * ep;
+    return 10000.0 * pow(num / den, vec3f(1.0 / m1));
+}
+
+fn srgb_oetf(l: vec3f) -> vec3f {
+    let lo = l * 12.92;
+    let hi = 1.055 * pow(l, vec3f(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, l <= vec3f(0.0031308));
+}
+
+// PQ BT.2020 → sRGB BT.709: SDR reference white at 203 nits (BT.2408),
+// highlights rolled off up to ~1000 nits (extended Reinhard on luminance).
+fn tonemap_pq_to_srgb(pq: vec3f) -> vec3f {
+    let lin2020 = pq_to_nits(pq) / 203.0;
+    let r = 1.6605 * lin2020.r - 0.5876 * lin2020.g - 0.0728 * lin2020.b;
+    let g = -0.1246 * lin2020.r + 1.1329 * lin2020.g - 0.0083 * lin2020.b;
+    let b = -0.0182 * lin2020.r - 0.1006 * lin2020.g + 1.1187 * lin2020.b;
+    var c = max(vec3f(r, g, b), vec3f(0.0));
+    let lum = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+    let wp = 1000.0 / 203.0;
+    if (lum > 0.0) {
+        let mapped = lum * (1.0 + lum / (wp * wp)) / (1.0 + lum);
+        c = c * (mapped / lum);
+    }
+    return srgb_oetf(clamp(c, vec3f(0.0), vec3f(1.0)));
+}
+
+// Signal [0,1] → what the intermediate texture holds: the same signal
+// (SDR, or PQ for an HDR10 swapchain), or tonemapped sRGB.
+fn finish(c: vec3f) -> vec4f {
+    if (p.hdr_in == 1u && p.hdr_out == 0u) {
+        return vec4f(tonemap_pq_to_srgb(c), 1.0);
+    }
+    return vec4f(c, 1.0);
 }
 
 @fragment
@@ -55,7 +104,7 @@ fn fs_convert(in: VsOut) -> @location(0) vec4f {
         } else {
             c = clamp((c - 16.0) / 219.0, vec3f(0.0), vec3f(1.0));
         }
-        return vec4f(c, 1.0);
+        return finish(c);
     }
     // YUYV: each 4-byte macropixel is Y0 U Y1 V. Chroma is co-sited with the
     // even pixel; odd pixels average with the next macropixel's chroma.
@@ -67,6 +116,6 @@ fn fs_convert(in: VsOut) -> @location(0) vec4f {
         u = 0.5 * (u + byte_at(base + 5u, y));
         v = 0.5 * (v + byte_at(base + 7u, y));
     }
-    return vec4f(yuv_to_rgb(yv, u, v), 1.0);
+    return finish(yuv_to_rgb(yv, u, v));
 }
 

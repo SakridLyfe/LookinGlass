@@ -35,6 +35,7 @@ impl PixelFormat {
 pub enum YuvMatrix {
     Bt601,
     Bt709,
+    Bt2020,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +47,9 @@ pub struct FrameFormat {
     pub pixel: PixelFormat,
     pub matrix: YuvMatrix,
     pub full_range: bool,
+    /// HDR10 signal: PQ transfer, BT.2020 primaries (the driver passes it
+    /// through when neither of its tonemappers is on).
+    pub hdr: bool,
     /// Nominal source rate in millihertz if the backend knows it (0 = unknown).
     pub rate_mhz: u32,
 }
@@ -60,6 +64,9 @@ impl std::fmt::Display for FrameFormat {
             self.pixel.name(),
             self.stride
         )?;
+        if self.hdr {
+            write!(f, " HDR10")?;
+        }
         if self.rate_mhz > 0 {
             write!(f, " @ {:.3} Hz", self.rate_mhz as f64 / 1000.0)?;
         }

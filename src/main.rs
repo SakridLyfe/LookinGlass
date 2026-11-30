@@ -7,6 +7,8 @@ mod audio;
 mod capture;
 mod clock;
 mod feedback;
+#[cfg(target_os = "linux")]
+mod hdrmode;
 mod overlay;
 #[cfg(target_os = "linux")]
 mod record;
@@ -167,6 +169,10 @@ struct App {
     feedback: Option<feedback::PresentFeedback>,
     feedback_desc: String,
     pacer: pacing::Pacer,
+    #[cfg(target_os = "linux")]
+    driver_hdr: hdrmode::DriverHdr,
+    /// Why HDR output isn't happening, for the menu.
+    hdr_note: Option<String>,
     /// Snap the window to the picture's aspect at this time (debounced after
     /// resizes so a user's drag isn't fought mid-way).
     snap_at: Option<u64>,
@@ -466,6 +472,14 @@ impl App {
         let sync_ms = (!audio_ok.is_empty() && !latency.is_empty())
             .then(|| pct(&audio_ok, 0.5) - pct(&latency, 0.5));
         rows.push((
+            "Output".to_string(),
+            match (self.renderer.as_ref().is_some_and(|r| r.hdr_out()), self.last_format.is_some_and(|f| f.hdr)) {
+                (true, _) => "HDR10 (PQ, BT.2020) passthrough".to_string(),
+                (false, true) => "SDR (HDR source tonemapped on the GPU)".to_string(),
+                _ => "SDR".to_string(),
+            },
+        ));
+        rows.push((
             "A/V mode".to_string(),
             if self.av_sync() {
                 format!("force A/V sync · picture held {:.0} ms", self.sync_delay_ns as f64 / 1e6)
@@ -491,6 +505,55 @@ impl App {
     /// else 128 (2.7 ms; 0 underruns in 2×60 s, 1 in 90 s here).
     fn audio_quantum(&self) -> u32 {
         self.args.audio_quantum.or_else(|| self.settings.get("audio_quantum")).unwrap_or(128)
+    }
+
+    fn hdr_setting(&self) -> bool {
+        self.settings.get::<bool>("hdr_output").unwrap_or(true)
+    }
+
+    /// Put the card in the mode the HDR setting needs: HDR10 passthrough
+    /// when HDR output is on, its original (tonemapping) mode otherwise.
+    /// Restarts capture so the new colorimetry is picked up.
+    fn apply_driver_hdr(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            let want = self.hdr_setting();
+            if want == self.driver_hdr.passthrough {
+                self.hdr_note = None;
+                return;
+            }
+            if !self.driver_hdr.writable() {
+                if want {
+                    self.hdr_note = Some(
+                        "LookinGlass can't switch the card to HDR passthrough yet: install \
+                         packaging/99-lookinglass-hdr.rules (see README)"
+                            .into(),
+                    );
+                }
+                return;
+            }
+            match self.driver_hdr.set_passthrough(want) {
+                Ok(()) => {
+                    self.hdr_note = None;
+                    self.mailbox.force_renegotiate.store(true, Ordering::Relaxed);
+                }
+                Err(e) => self.hdr_note = Some(e),
+            }
+        }
+    }
+
+    /// Choose SDR or HDR10 output for the current source.
+    fn sync_hdr_output(&mut self) {
+        let src_hdr = self.last_format.is_some_and(|f| f.hdr);
+        let want = self.hdr_setting() && src_hdr;
+        if let Some(r) = self.renderer.as_mut() {
+            if want && !r.hdr_supported() && self.hdr_note.is_none() {
+                self.hdr_note = Some("This display path can't show HDR; tonemapping to SDR on the GPU".into());
+            }
+            if r.hdr_out() != want {
+                r.set_hdr_out(want);
+            }
+        }
     }
 
     fn menu_bar_setting(&self) -> bool {
@@ -700,6 +763,7 @@ impl App {
     /// Run the menu UI if it has input or is open, and apply what was picked.
     fn run_overlay(&mut self, el: &ActiveEventLoop) {
         self.sync_menu_bar();
+        self.sync_hdr_output();
         let Some(w) = self.window() else { return };
         if !self.overlay.as_ref().is_some_and(|o| o.wants_frame()) {
             return;
@@ -718,6 +782,9 @@ impl App {
             perf: self.settings.get::<bool>("perf_overlay").unwrap_or(false).then(|| self.perf_data()),
             devices: self.device_menu(),
             menu_bar: self.menu_bar_shown(),
+            hdr_setting: self.hdr_setting(),
+            hdr_active: self.renderer.as_ref().is_some_and(|r| r.hdr_out()),
+            hdr_note: self.hdr_note.clone(),
             av_sync: self.settings.get::<String>("av_mode").as_deref() == Some("sync"),
             audio_quantum: self.audio_quantum(),
             menu_bar_setting: self.menu_bar_setting(),
@@ -770,6 +837,13 @@ impl App {
             SetVolume(v) => self.set_volume(v),
             CenterWindow => self.center_window(),
             ToggleMenuBar => self.toggle_menu_bar(),
+            ToggleHdr => {
+                let on = !self.hdr_setting();
+                self.settings.set("hdr_output", on);
+                self.settings.save();
+                self.apply_driver_hdr();
+                self.sync_hdr_output();
+            }
             SetAudioQuantum(q) => {
                 self.settings.set("audio_quantum", q);
                 self.settings.save();
@@ -985,7 +1059,7 @@ impl App {
             }
         }
         let r = render::Renderer::new(&self.instance, window.clone(), self.args.present, self.args.latency)?;
-        self.overlay = Some(overlay::Overlay::new(&window, r.device(), r.surface_format()));
+        self.overlay = Some(overlay::Overlay::new(&window, r.device(), render::UI_FORMAT));
         if self.settings.get::<bool>("perf_overlay").unwrap_or(false) {
             self.overlay.as_mut().unwrap().set_perf_visible(true);
         }
@@ -993,6 +1067,7 @@ impl App {
         self.last_cursor_move_ns = now_ns();
 
         let source = self.source.take().unwrap();
+        self.apply_driver_hdr();
         self.spawn_capture(source)?;
         self.refresh_device_lists();
         #[cfg(target_os = "linux")]
@@ -1547,6 +1622,8 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         #[cfg(target_os = "linux")]
+        self.driver_hdr.restore();
+        #[cfg(target_os = "linux")]
         if let Some(r) = &mut self.recorder {
             r.shutdown();
         }
@@ -1705,6 +1782,9 @@ fn main() -> Result<()> {
         alt_alone: false,
         queue: Default::default(),
         snap_at: None,
+        #[cfg(target_os = "linux")]
+        driver_hdr: hdrmode::DriverHdr::new(),
+        hdr_note: None,
         sync_delay_ns: 0,
         start_rec_after: None,
         stats: stats::Stats::default(),

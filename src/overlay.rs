@@ -30,6 +30,7 @@ pub enum MenuAction {
     SetVolume(f32),
     SetLaunchMode(LaunchMode),
     ToggleMenuBar,
+    ToggleHdr,
     /// true = force A/V sync, false = prioritize low latency.
     SetAvSync(bool),
     /// Audio frames per cycle (Audio ▸ Audio buffer).
@@ -144,6 +145,9 @@ pub struct MenuInfo {
     pub menu_bar: bool,
     /// The menu-bar setting itself (for the View ▸ Menu bar tick).
     pub menu_bar_setting: bool,
+    pub hdr_setting: bool,
+    pub hdr_active: bool,
+    pub hdr_note: Option<String>,
     /// A/V mode setting: force sync (true) or prioritize low latency.
     pub av_sync: bool,
     pub audio_quantum: u32,
@@ -419,7 +423,7 @@ impl Overlay {
         actions
     }
 
-    /// Paint the pending egui output over `view`.
+    /// Paint the pending egui output into the (cleared) UI target `view`.
     pub fn paint(
         &mut self,
         device: &wgpu::Device,
@@ -443,7 +447,7 @@ impl Overlay {
                     view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                 })],
                 ..Default::default()
             });
@@ -677,6 +681,17 @@ impl Menus<'_> {
         ui.set_min_width(240.0);
         if ui.add(egui::Button::selectable(self.info.perf.is_some(), "Performance overlay      P")).clicked() {
             self.act(ui, MenuAction::TogglePerf);
+        }
+        let hdr_label = if self.info.hdr_active { "HDR output  (active)" } else { "HDR output" };
+        if ui
+            .add(egui::Button::selectable(self.info.hdr_setting, hdr_label))
+            .on_hover_text("When the console sends HDR, show it as real HDR (HDR10) instead of converting it to SDR")
+            .clicked()
+        {
+            self.act(ui, MenuAction::ToggleHdr);
+        }
+        if let Some(n) = &self.info.hdr_note {
+            ui.label(egui::RichText::new(n).weak().small());
         }
         if ui
             .add(egui::Button::selectable(self.info.menu_bar_setting, "Menu bar"))
