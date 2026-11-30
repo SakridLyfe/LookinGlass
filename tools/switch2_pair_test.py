@@ -201,6 +201,7 @@ class Monitor(threading.Thread):
                         t = q.popleft()
                         if h & 0x0FFF == self.le_handle:
                             self.tx_delays.append((now - t) * 1000)
+                            STATS.adapter.append((now - t) * 1000)
             if now - self.tx_last_log >= 5 and self.tx_delays:
                 d = sorted(self.tx_delays)
                 log(f"ADAPTER: {self.tx_n / (now - self.tx_last_log):.0f} pkts/s handed over, "
@@ -227,7 +228,7 @@ class Monitor(threading.Thread):
                 off = 11 if sub == 0x01 else 23
                 itv, lat, to = struct.unpack_from("<HHH", q, off)
                 if st == 0:
-                    self.interval_ms = itv * 1.25
+                    self.interval_ms = STATS.link_ms = itv * 1.25
                     self.peer = (paddr, ptype)
                     self.le_handle = h
                 log(f"LINK: connection complete status {st:#04x} role {'peripheral' if role else 'central'} "
@@ -236,7 +237,7 @@ class Monitor(threading.Thread):
             elif sub == 0x03:
                 st, h, itv, lat, to = struct.unpack_from("<BHHHH", q)
                 if st == 0:
-                    self.interval_ms = itv * 1.25
+                    self.interval_ms = STATS.link_ms = itv * 1.25
                 log(f"LINK: connection update status {st:#04x} interval {itv * 1.25:.2f} ms latency {lat} timeout {to * 10} ms"
                     + ("   <-- 5 ms sub-spec interval accepted" if st == 0 and itv < 6 else ""))
             elif sub == 0x05:
@@ -264,9 +265,92 @@ ADDR_T = {0: "public", 1: "random", 2: "public-identity", 3: "random-identity"}
 # the kernel splits each 63-byte report into 3 packets and the console takes one
 # packet per connection event, about 60 reports/s at 5 ms. Tried and rejected:
 #   - 20-byte reports that fit one packet: the console ignores them.
-#   - handing the adapter whole 70-byte packets over a raw HCI socket: it takes
-#     them, but input arrives late and irregular (presses stretch and shorten).
-# A controller that advertises larger LE buffers would avoid the split.
+# What works (the default): handing the adapter each whole 70-byte packet over
+# a raw HCI socket. It takes them, ~90 reports/s instead of ~60, steady timing.
+# --split goes back to letting the kernel split them.
+RAW_ACL = "--split" not in sys.argv
+
+
+class Stats:
+    """Controller numbers for LookinGlass's performance overlay.
+
+    Written a few times a second to $XDG_RUNTIME_DIR/lookinglass-controller.stats
+    of the user who ran sudo, as "key value..." lines."""
+
+    def __init__(self):
+        self.adapter = collections.deque(maxlen=200)  # ms each packet waited in the adapter
+        self.wait = collections.deque(maxlen=60)      # ms from a button press to its report going to the adapter
+        self.sent = collections.deque()               # send times, for reports/s
+        self.streaming = False
+        self.link_ms = 0.0
+        self.input = "none"
+        uid = int(os.environ.get("SUDO_UID", os.getuid()))
+        self.uid = uid
+        self.path = f"/run/user/{uid}/lookinglass-controller.stats"
+
+    def report_sent(self):
+        now = time.monotonic()
+        self.sent.append(now)
+        while self.sent and now - self.sent[0] > 1.0:
+            self.sent.popleft()
+
+    def publish_forever(self):
+        while True:
+            time.sleep(0.2)
+            now = time.monotonic()
+            while self.sent and now - self.sent[0] > 1.0:
+                self.sent.popleft()
+            text = (
+                f"t {time.time():.3f}\n"
+                f"connected {int(self.streaming)}\n"
+                f"link_ms {self.link_ms:.2f}\n"
+                f"rate {len(self.sent)}\n"
+                f"mode {'single' if RAW_ACL else 'split'}\n"
+                f"input {self.input}\n"
+                "adapter " + " ".join(f"{v:.2f}" for v in list(self.adapter)) + "\n"
+                "wait " + " ".join(f"{v:.2f}" for v in list(self.wait)) + "\n"
+            )
+            try:
+                tmp = self.path + ".tmp"
+                with open(tmp, "w") as f:
+                    f.write(text)
+                os.chmod(tmp, 0o644)
+                os.chown(tmp, self.uid, -1)
+                os.replace(tmp, self.path)
+            except OSError:
+                pass
+
+    def remove(self):
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+
+
+STATS = Stats()
+
+
+class RawAcl:
+    """Send ATT notifications as single ACL packets straight to the adapter,
+    instead of letting the kernel split them to the advertised 27 bytes."""
+
+    def __init__(self):
+        self.s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
+        self.s.bind((HCI_DEV,))
+        self.warned = False
+
+    def notify(self, conn_handle, att_handle, value):
+        att = b"\x1b" + struct.pack("<H", att_handle) + value
+        l2 = struct.pack("<HH", len(att), 0x0004) + att
+        pkt = b"\x02" + struct.pack("<HH", conn_handle & 0x0FFF, len(l2)) + l2
+        try:
+            self.s.send(pkt)
+            return True
+        except OSError as e:
+            if not self.warned:
+                self.warned = True
+                log("raw ACL send failed:", e)
+            return False
 
 
 def fmt_addr(le):
@@ -423,6 +507,8 @@ class Pad:
         self.changed = threading.Condition()
         self.changes = 0
         self.pressed = 0  # button-down count (wake trigger)
+        self.press_t = None  # evdev time of the oldest button/d-pad change not yet sent
+        self.sent_press = None
 
     def reset(self):
         """Neutral state: nothing held, sticks centred."""
@@ -434,8 +520,10 @@ class Pad:
             self.changes += 1
             self.changed.notify_all()
 
-    def handle(self, typ, code, val, touchpad=False):
+    def handle(self, typ, code, val, touchpad=False, ts=None):
         with self.lock:
+            if ts is not None and self.press_t is None and (typ == 1 or (typ == 3 and code in (16, 17))):
+                self.press_t = ts
             if typ == 1 and val == 1 and (code in self.BUTTONS or (touchpad and code == self.TOUCHPAD_CLICK)):
                 self.pressed += 1
             if typ == 1:
@@ -463,6 +551,7 @@ class Pad:
 
     def report(self, counter, features):
         with self.lock:
+            self.sent_press, self.press_t = self.press_t, None
             r = bytearray(63)
             r[0] = counter & 0xFF
             r[1] = (9 << 2) | 0x01  # battery full, external power
@@ -538,8 +627,8 @@ def input_thread(path, touchpad, pad):
                 d = f.read(sz)
                 if not d:
                     return
-                _, _, typ, code, val = struct.unpack(fmt, d)
-                pad.handle(typ, code, val, touchpad)
+                sec, usec, typ, code, val = struct.unpack(fmt, d)
+                pad.handle(typ, code, val, touchpad, sec + usec / 1e6)
     except OSError:
         pass  # controller went away (Bluetooth disconnect)
     finally:
@@ -558,7 +647,13 @@ def input_watcher(pad):
                 t = threading.Thread(target=input_thread, args=(path, tp, pad), daemon=True)
                 t.start()
                 active[path] = t
-                log(f"input: {name} ({path})")
+                try:
+                    phys = open(f"/sys/class/input/{os.path.basename(path)}/device/phys").read()
+                except OSError:
+                    phys = ""
+                if not tp:
+                    STATS.input = "USB" if phys.startswith("usb") else "Bluetooth"
+                log(f"input: {name} ({path}, {STATS.input})")
         if first and not active:
             log("input: no DualSense yet; streaming a neutral controller until one appears")
         first = False
@@ -573,6 +668,7 @@ class Session:
     def __init__(self, sock, peer, mgmt, monitor, pad, local_le):
         self.s, self.peer, self.mgmt, self.mon, self.pad, self.local = sock, peer, mgmt, monitor, pad, local_le
         self.mtu = 23
+        self.raw = RawAcl() if RAW_ACL else None
         self.slock = threading.Lock()
         self.cccd = {}
         self.stage = 0
@@ -704,7 +800,7 @@ class Session:
             self.cccd[h] = v
             log(f"ATT: notifications {'ON' if v[:1] != b'\x00' else 'off'} for {h - 1:#06x}")
             if h == INPUT_H + 1:
-                self.streaming = v[:1] != b"\x00"
+                self.streaming = STATS.streaming = v[:1] != b"\x00"
                 log("*** console subscribed to input reports: streaming", "ON" if self.streaming else "off")
             return
         if h == CMD_H:
@@ -841,9 +937,17 @@ class Session:
                 time.sleep(0.001)
                 continue
             pending = False
-            if self.notify(INPUT_H, self.pad.report(counter, self.features)):
+            rpt = self.pad.report(counter, self.features)
+            if self.raw and self.mon.le_handle is not None:
+                ok = self.raw.notify(self.mon.le_handle, INPUT_H, rpt)
+            else:
+                ok = self.notify(INPUT_H, rpt)
+            if ok:
                 counter += 1
                 self.sent += 1
+                STATS.report_sent()
+                if self.pad.sent_press is not None:
+                    STATS.wait.append(max(0.0, (time.time() - self.pad.sent_press) * 1000))
                 if per_pkt is None:
                     used = max_free - self.free_space()
                     if used > 0:
@@ -904,6 +1008,7 @@ def main():
     mon.start()
 
     pad = Pad()
+    threading.Thread(target=STATS.publish_forever, daemon=True).start()
     threading.Thread(target=input_watcher, args=(pad,), daemon=True).start()
 
     # ATT server first, so it is ours (not bluetoothd's) when the console connects.
@@ -976,11 +1081,13 @@ def main():
             sess = Session(conn, (peer_le, peer_type), mgmt, mon, pad, local_le)
             sess.run()
             conn.close()
+            STATS.streaming = False
             connected.clear()
             log("=== disconnected; advertising passively (press a button to reconnect) ===")
     except KeyboardInterrupt:
         pass
     finally:
+        STATS.remove()
         mgmt.remove_advertising()
         log("advertisement removed; restarting bluetooth.service to restore the kernel's key list")
         subprocess.run(["systemctl", "restart", "bluetooth.service"])

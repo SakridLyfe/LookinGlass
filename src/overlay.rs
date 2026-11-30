@@ -89,6 +89,8 @@ pub struct PerfData {
     pub sync_ms: Option<f32>,
     /// Label/value rows shown above the graphs.
     pub rows: Vec<(String, String)>,
+    /// Switch 2 controller bridge, while it's running.
+    pub controller: Option<crate::controller::ControllerStats>,
 }
 
 /// What LookinGlass does when it starts (Settings ▸ When LookinGlass opens).
@@ -556,7 +558,8 @@ fn speaker_icon(ui: &mut egui::Ui, vol: f32, muted: bool) -> egui::Response {
 /// Top-left panel: key numbers plus three rolling graphs.
 fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
     let screen = ui.max_rect();
-    let rect = egui::Rect::from_min_size(screen.min + egui::vec2(14.0, 14.0 + top), egui::vec2(340.0, 420.0));
+    let h = if d.controller.is_some() { 740.0 } else { 420.0 };
+    let rect = egui::Rect::from_min_size(screen.min + egui::vec2(14.0, 14.0 + top), egui::vec2(340.0, h));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
     egui::Frame::new()
         .fill(egui::Color32::from_black_alpha(200))
@@ -584,7 +587,72 @@ fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
             ui.add_space(4.0);
             let n = d.nominal.max(1.0);
             graph(ui, "Frame interval on screen (ms)", &[(&d.interval, amber)], n - 8.0, n + 8.0, Some(n));
+            if let Some(c) = &d.controller {
+                ui.add_space(8.0);
+                controller_section(ui, c, blue, amber);
+            }
         });
+}
+
+fn p50(v: &[f32]) -> f32 {
+    if v.is_empty() {
+        return f32::NAN;
+    }
+    let mut s = v.to_vec();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    s[s.len() / 2]
+}
+
+fn p99(v: &[f32]) -> f32 {
+    if v.is_empty() {
+        return f32::NAN;
+    }
+    let mut s = v.to_vec();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    s[((s.len() - 1) as f32 * 0.99).round() as usize]
+}
+
+/// Switch 2 controller bridge: report rate and where input waits.
+fn controller_section(ui: &mut egui::Ui, c: &crate::controller::ControllerStats, blue: egui::Color32, amber: egui::Color32) {
+    ui.label(egui::RichText::new("Controller to console").strong());
+    ui.add_space(2.0);
+    let (a50, w50) = (p50(&c.adapter), p50(&c.wait));
+    let rows = [
+        (
+            "Link",
+            if c.connected {
+                format!("{:.2} ms slots · {} reports/s", c.link_ms, c.rate)
+            } else {
+                "not connected".to_string()
+            },
+        ),
+        (
+            "Packets",
+            match c.mode.as_str() {
+                "single" => "one per report".to_string(),
+                _ => "split in 3 by the kernel (--split)".to_string(),
+            },
+        ),
+        ("DualSense", c.input.clone()),
+        ("Press to adapter", format!("p50 {w50:.1} · p99 {:.1} ms", p99(&c.wait))),
+        ("In the adapter", format!("p50 {a50:.1} · p99 {:.1} ms", p99(&c.adapter))),
+        (
+            "Press to air (est.)",
+            if a50.is_finite() && w50.is_finite() { format!("~{:.0} ms", a50 + w50) } else { "-".to_string() },
+        ),
+    ];
+    egui::Grid::new("perf-controller").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+        for (k, v) in rows {
+            ui.label(egui::RichText::new(k).small().color(egui::Color32::from_gray(170)));
+            ui.label(egui::RichText::new(v).monospace().size(10.5));
+            ui.end_row();
+        }
+    });
+    ui.add_space(4.0);
+    let top = |v: &[f32]| (v.iter().copied().fold(0.0f32, f32::max) * 1.25).clamp(10.0, 100.0);
+    graph(ui, "Time in Bluetooth adapter, per packet (ms)", &[(&c.adapter, blue)], 0.0, top(&c.adapter), Some(c.link_ms));
+    ui.add_space(4.0);
+    graph(ui, "Button press to adapter, per press (ms)", &[(&c.wait, amber)], 0.0, top(&c.wait), None);
 }
 
 /// One rolling line graph with an optional reference line and min/max labels.

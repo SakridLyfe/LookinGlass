@@ -6,6 +6,7 @@
 mod audio;
 mod capture;
 mod clock;
+mod controller;
 mod feedback;
 #[cfg(target_os = "linux")]
 mod hdrmode;
@@ -194,6 +195,8 @@ struct App {
     /// (fullscreen, monitor) the pacer last learned on.
     pacer_state: Option<(bool, Option<String>)>,
     stats: stats::Stats,
+    /// Switch 2 controller bridge stats for the performance overlay.
+    controller: std::cell::RefCell<controller::ControllerReader>,
     fb_buf: Vec<(usize, feedback::Feedback)>,
     last_format: Option<FrameFormat>,
     start_ns: u64,
@@ -519,7 +522,8 @@ impl App {
                 ),
             ));
         }
-        overlay::PerfData { latency, app, interval, nominal, rows, audio, sync_ms }
+        let controller = self.controller.borrow_mut().get();
+        overlay::PerfData { latency, app, interval, nominal, rows, audio, sync_ms, controller }
     }
 
     /// Audio frames per cycle: command line, else Settings ▸ Audio buffer,
@@ -1976,6 +1980,7 @@ fn main() -> Result<()> {
         sync_delay_ns: 0,
         start_rec_after: None,
         stats: stats::Stats::default(),
+        controller: Default::default(),
         fb_buf: Vec::new(),
         last_format: None,
         start_ns: 0,
