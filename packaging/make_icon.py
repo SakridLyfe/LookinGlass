@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Generate packaging/lookinglass.svg.
+
+KDE/Plasma renders icons with Qt SVG, which ignores clipPath and mask. So
+every shape here is pre-clipped to the lens circle in code (polygons via
+Sutherland-Hodgman against a fine polygonal circle, lines analytically). The
+lens rim is a translucent glass ring, so the desktop shows through the edge.
+
+    python3 packaging/make_icon.py > packaging/lookinglass.svg
+"""
+import math
+
+CX, CY = 64.0, 64.0
+R_SCENE = 47.5      # scene radius
+R_GLASS_IN = 47.5   # clear glass ring from here...
+R_GLASS_OUT = 55.0  # ...to here
+N = 160             # circle polygon resolution
+
+
+def circle_poly(r, n=N):
+    return [(CX + r * math.cos(2 * math.pi * k / n), CY + r * math.sin(2 * math.pi * k / n)) for k in range(n)]
+
+
+def clip_polygon(subject, clip):
+    """Sutherland-Hodgman: clip `subject` by convex `clip` (both CCW or CW)."""
+    def inside(p, a, b):
+        return (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0
+
+    def inter(p, q, a, b):
+        x1, y1, x2, y2 = p[0], p[1], q[0], q[1]
+        x3, y3, x4, y4 = a[0], a[1], b[0], b[1]
+        den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+        t = ((x1 - x3) * (y3 - y4) - (y1 - y3) * (x3 - x4)) / den
+        return (x1 + t * (x2 - x1), y1 + t * (y2 - y1))
+
+    out = subject
+    for i in range(len(clip)):
+        a, b = clip[i], clip[(i + 1) % len(clip)]
+        inp, out = out, []
+        if not inp:
+            break
+        s = inp[-1]
+        for e in inp:
+            if inside(e, a, b):
+                if not inside(s, a, b):
+                    out.append(inter(s, e, a, b))
+                out.append(e)
+            elif inside(s, a, b):
+                out.append(inter(s, e, a, b))
+            s = e
+    return out
+
+
+def clip_line(p, q, r):
+    """Clip segment p-q to the circle of radius r; None if outside."""
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    fx, fy = p[0] - CX, p[1] - CY
+    a = dx * dx + dy * dy
+    b = 2 * (fx * dx + fy * dy)
+    c = fx * fx + fy * fy - r * r
+    disc = b * b - 4 * a * c
+    if disc <= 0:
+        return None
+    sq = math.sqrt(disc)
+    t0, t1 = max(0.0, (-b - sq) / (2 * a)), min(1.0, (-b + sq) / (2 * a))
+    if t0 >= t1:
+        return None
+    return (p[0] + t0 * dx, p[1] + t0 * dy), (p[0] + t1 * dx, p[1] + t1 * dy)
+
+
+def path(pts):
+    return "M" + " L".join(f"{x:.2f} {y:.2f}" for x, y in pts) + " Z"
+
+
+def line(p, q, r=R_SCENE):
+    seg = clip_line(p, q, r)
+    if not seg:
+        return None
+    (x1, y1), (x2, y2) = seg
+    return f"M{x1:.2f} {y1:.2f} L{x2:.2f} {y2:.2f}"
+
+
+CLIP = circle_poly(R_SCENE)
+# Make the clip polygon counter-clockwise in SVG coordinates for `inside`.
+CLIP = CLIP[::-1] if sum((CLIP[i][0] * CLIP[(i + 1) % N][1] - CLIP[(i + 1) % N][0] * CLIP[i][1]) for i in range(N)) < 0 else CLIP
+
+VP = (64, 60)  # vanishing point
+street = clip_polygon([(0, 100), (58, 62), (70, 62), (128, 100), (128, 128), (0, 128)], CLIP)
+left = clip_polygon([(0, 8), (58, 52), (58, 62), (0, 100)], CLIP)
+right = clip_polygon([(128, 4), (70, 52), (70, 62), (128, 100)], CLIP)
+
+
+def lines(specs, r=R_SCENE):
+    return "\n".join(
+        f'    <path d="{d}" {attrs}/>' for (p, q, attrs) in specs if (d := line(p, q, r))
+    )
+
+
+windows = lines([
+    ((6, 30), (50, 55), 'stroke="#fff7ed" opacity="0.85"'),
+    ((6, 50), (50, 59), 'stroke="#fff7ed" opacity="0.85"'),
+    ((6, 70), (50, 63), 'stroke="#fff7ed" opacity="0.6"'),
+    ((122, 28), (78, 55), 'stroke="#f0fdfa" opacity="0.85"'),
+    ((122, 49), (78, 59), 'stroke="#f0fdfa" opacity="0.85"'),
+    ((122, 70), (78, 63), 'stroke="#f0fdfa" opacity="0.6"'),
+])
+edges = lines([
+    ((22, 25), (22, 86), 'stroke="#7c2d12"'),
+    ((40, 40), (40, 74), 'stroke="#7c2d12"'),
+    ((106, 22), (106, 86), 'stroke="#134e4a"'),
+    ((88, 37), (88, 74), 'stroke="#134e4a"'),
+])
+rails = lines([
+    ((62.5, 62), (40, 128), 'stroke-width="2.6"'),
+    ((65.5, 62), (88, 128), 'stroke-width="2.6"'),
+    ((63.4, 62), (54, 128), 'stroke-width="1.3" opacity="0.75"'),
+    ((64.6, 62), (74, 128), 'stroke-width="1.3" opacity="0.75"'),
+])
+
+
+def ring(r_out, r_in):
+    """Annulus as one even-odd path (two circular arcs)."""
+    def circ(r):
+        return (f"M{CX + r:.2f} {CY:.2f} A{r:.2f} {r:.2f} 0 1 0 {CX - r:.2f} {CY:.2f} "
+                f"A{r:.2f} {r:.2f} 0 1 0 {CX + r:.2f} {CY:.2f} Z")
+    return circ(r_out) + " " + circ(r_in)
+
+
+def arc(r, a0, a1):
+    """Arc on the lens from angle a0 to a1 (degrees, 0 = +x, clockwise)."""
+    x0, y0 = CX + r * math.cos(math.radians(a0)), CY + r * math.sin(math.radians(a0))
+    x1, y1 = CX + r * math.cos(math.radians(a1)), CY + r * math.sin(math.radians(a1))
+    large = 1 if (a1 - a0) % 360 > 180 else 0
+    return f"M{x0:.2f} {y0:.2f} A{r:.2f} {r:.2f} 0 {large} 1 {x1:.2f} {y1:.2f}"
+
+
+print(f'''<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- LookinGlass: a glass lens looking down a street. Generated by
+       packaging/make_icon.py: shapes are pre-clipped to the circle because
+       Qt SVG (used by Plasma) ignores clipPath. -->
+  <defs>
+    <linearGradient id="sky" x1="0" y1="{CY - R_SCENE}" x2="0" y2="{CY + R_SCENE}" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7cc4ff"/>
+      <stop offset="0.55" stop-color="#e6f4ff"/>
+    </linearGradient>
+    <linearGradient id="street" x1="0" y1="62" x2="0" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a3acb9"/>
+      <stop offset="1" stop-color="#374151"/>
+    </linearGradient>
+    <linearGradient id="left" x1="16" y1="0" x2="58" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ea580c"/>
+      <stop offset="1" stop-color="#fdba74"/>
+    </linearGradient>
+    <linearGradient id="right" x1="112" y1="0" x2="70" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0d9488"/>
+      <stop offset="1" stop-color="#99f6e4"/>
+    </linearGradient>
+    <radialGradient id="depth" cx="{CX}" cy="{CY}" r="{R_SCENE}" gradientUnits="userSpaceOnUse">
+      <stop offset="0.7" stop-color="#0b1220" stop-opacity="0"/>
+      <stop offset="1" stop-color="#0b1220" stop-opacity="0.35"/>
+    </radialGradient>
+    <radialGradient id="glass" cx="{CX}" cy="{CY}" r="{R_GLASS_OUT}" gradientUnits="userSpaceOnUse">
+      <stop offset="0.86" stop-color="#e0f2fe" stop-opacity="0.10"/>
+      <stop offset="0.97" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.15"/>
+    </radialGradient>
+  </defs>
+
+  <!-- scene inside the lens -->
+  <circle cx="{CX}" cy="{CY}" r="{R_SCENE}" fill="url(#sky)"/>
+  <path d="{path(street)}" fill="url(#street)"/>
+  <path d="{path(left)}" fill="url(#left)"/>
+  <path d="{path(right)}" fill="url(#right)"/>
+  <g stroke-width="1.2" opacity="0.5" fill="none">
+{edges}
+  </g>
+  <g fill="none" stroke-width="3" stroke-dasharray="4 3">
+{windows}
+  </g>
+  <g fill="none" stroke="#f8fafc" stroke-linecap="round">
+{rails}
+  </g>
+  <circle cx="{CX}" cy="{CY}" r="{R_SCENE}" fill="url(#depth)"/>
+
+  <!-- clear glass ring: the desktop shows through it -->
+  <path d="{ring(R_GLASS_OUT, R_GLASS_IN)}" fill="url(#glass)" fill-rule="evenodd"/>
+  <circle cx="{CX}" cy="{CY}" r="{R_GLASS_OUT - 0.6}" fill="none" stroke="#ffffff" stroke-opacity="0.75" stroke-width="1.2"/>
+  <circle cx="{CX}" cy="{CY}" r="{R_SCENE}" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="1"/>
+
+  <!-- reflections on the glass -->
+  <path d="{arc(R_GLASS_OUT - 3.6, 200, 250)}" fill="none" stroke="#ffffff" stroke-width="3.4" stroke-linecap="round" stroke-opacity="0.85"/>
+  <path d="{arc(R_SCENE - 7, 205, 240)}" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-opacity="0.45"/>
+  <circle cx="{CX + (R_GLASS_OUT - 3.6) * math.cos(math.radians(262)):.2f}" cy="{CY + (R_GLASS_OUT - 3.6) * math.sin(math.radians(262)):.2f}" r="2" fill="#ffffff" fill-opacity="0.9"/>
+  <path d="{arc(R_GLASS_OUT - 3.6, 25, 60)}" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-opacity="0.4"/>
+</svg>''')
