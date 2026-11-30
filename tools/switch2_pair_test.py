@@ -32,6 +32,7 @@ a restart restores any other BLE devices' keys).
 
 import fcntl
 import os
+import collections
 import socket
 import termios
 import struct
@@ -143,6 +144,15 @@ class Monitor(threading.Thread):
         self.s.bind((0xFFFF, socket.HCI_CHANNEL_MONITOR))
         self.interval_ms = 15.0
         self.peer = None  # (addr_le, type)
+        # ACL TX timing: when each packet went to the adapter, and when the
+        # adapter reported it sent over the air (Number of Completed Packets).
+        self.tx_times = collections.defaultdict(collections.deque)  # handle -> send times
+        self.le_handle = None
+        self.tx_sizes = {}  # ACL payload size -> count, shows the kernel's fragment size
+        self.tx_n = 0
+        self.tx_delays = []
+        self.tx_max_out = 0
+        self.tx_last_log = time.monotonic()
 
     def run(self):
         while True:
@@ -156,6 +166,15 @@ class Monitor(threading.Thread):
                     self.event(p)
                 elif op == 2:
                     self.command(p)
+                elif op == 4:
+                    h = struct.unpack_from("<H", p)[0] & 0x0FFF
+                    if h == self.le_handle:
+                        self.tx_sizes[len(p) - 4] = self.tx_sizes.get(len(p) - 4, 0) + 1
+                    q = self.tx_times[h]
+                    q.append(time.monotonic())
+                    if h == self.le_handle:
+                        self.tx_n += 1
+                        self.tx_max_out = max(self.tx_max_out, len(q))
             except Exception as e:  # never let diagnostics kill the test
                 log("monitor parse error:", e)
 
@@ -166,10 +185,35 @@ class Monitor(threading.Thread):
         if opc in names:
             log(f"HCI cmd: {names[opc]}  {hx(p[3:])}")
 
+    def in_flight(self):
+        """Reports handed to the adapter but not yet sent over the air."""
+        return len(self.tx_times.get(self.le_handle, ()))
+
     def event(self, p):
         ev = p[0]
-        if ev == 0x05:
+        if ev == 0x13:
+            now = time.monotonic()
+            for i in range(p[2]):
+                h, n = struct.unpack_from("<HH", p, 3 + 4 * i)
+                q = self.tx_times[h & 0x0FFF]
+                for _ in range(n):
+                    if q:
+                        t = q.popleft()
+                        if h & 0x0FFF == self.le_handle:
+                            self.tx_delays.append((now - t) * 1000)
+            if now - self.tx_last_log >= 5 and self.tx_delays:
+                d = sorted(self.tx_delays)
+                log(f"ADAPTER: {self.tx_n / (now - self.tx_last_log):.0f} pkts/s handed over, "
+                    f"time to send median {d[len(d) // 2]:.1f} ms max {d[-1]:.1f} ms, "
+                    f"most in flight {self.tx_max_out}, packet sizes {dict(sorted(self.tx_sizes.items()))}")
+                self.tx_sizes = {}
+                self.tx_n = 0
+                self.tx_delays = []
+                self.tx_max_out = 0
+                self.tx_last_log = now
+        elif ev == 0x05:
             st, h, reason = struct.unpack_from("<BHB", p, 2)
+            self.tx_times.pop(h, None)
             log(f"LINK: disconnected handle {h:#x} reason {reason:#04x} ({DISC.get(reason, '?')})")
         elif ev == 0x08:
             st, h, en = struct.unpack_from("<BHB", p, 2)
@@ -185,6 +229,7 @@ class Monitor(threading.Thread):
                 if st == 0:
                     self.interval_ms = itv * 1.25
                     self.peer = (paddr, ptype)
+                    self.le_handle = h
                 log(f"LINK: connection complete status {st:#04x} role {'peripheral' if role else 'central'} "
                     f"peer {fmt_addr(paddr)} type {ADDR_T.get(ptype, ptype)} interval {itv * 1.25:.2f} ms "
                     f"latency {lat} timeout {to * 10} ms")
@@ -213,6 +258,15 @@ DISC = {0x08: "supervision timeout", 0x13: "remote user terminated", 0x16: "loca
         0x22: "LL response timeout", 0x28: "instant passed", 0x1A: "unsupported remote feature",
         0x06: "PIN or key missing", 0x05: "authentication failure"}
 ADDR_T = {0: "public", 1: "random", 2: "public-identity", 3: "random-identity"}
+
+
+# Report rate on this adapter (RTL8761B): it advertises 27-byte LE buffers, so
+# the kernel splits each 63-byte report into 3 packets and the console takes one
+# packet per connection event, about 60 reports/s at 5 ms. Tried and rejected:
+#   - 20-byte reports that fit one packet: the console ignores them.
+#   - handing the adapter whole 70-byte packets over a raw HCI socket: it takes
+#     them, but input arrives late and irregular (presses stretch and shorten).
+# A controller that advertises larger LE buffers would avoid the split.
 
 
 def fmt_addr(le):
@@ -370,6 +424,16 @@ class Pad:
         self.changes = 0
         self.pressed = 0  # button-down count (wake trigger)
 
+    def reset(self):
+        """Neutral state: nothing held, sticks centred."""
+        with self.lock:
+            self.b[:] = bytes(5)
+            self.axes.update({0: 128, 1: 128, 3: 128, 4: 128})
+            self.hat[:] = [0, 0]
+        with self.changed:
+            self.changes += 1
+            self.changed.notify_all()
+
     def handle(self, typ, code, val, touchpad=False):
         with self.lock:
             if typ == 1 and val == 1 and (code in self.BUTTONS or (touchpad and code == self.TOUCHPAD_CLICK)):
@@ -468,13 +532,37 @@ def find_event_nodes():
 def input_thread(path, touchpad, pad):
     fmt = "llHHi"
     sz = struct.calcsize(fmt)
-    with open(path, "rb", buffering=0) as f:
-        while True:
-            d = f.read(sz)
-            if not d:
-                return
-            _, _, typ, code, val = struct.unpack(fmt, d)
-            pad.handle(typ, code, val, touchpad)
+    try:
+        with open(path, "rb", buffering=0) as f:
+            while True:
+                d = f.read(sz)
+                if not d:
+                    return
+                _, _, typ, code, val = struct.unpack(fmt, d)
+                pad.handle(typ, code, val, touchpad)
+    except OSError:
+        pass  # controller went away (Bluetooth disconnect)
+    finally:
+        log(f"input: {path} closed")
+        pad.reset()
+
+
+def input_watcher(pad):
+    """Pick up the DualSense whenever it (re)appears, e.g. after it disconnects."""
+    active = {}
+    first = True
+    while True:
+        for path, name, tp in find_event_nodes():
+            t = active.get(path)
+            if t is None or not t.is_alive():
+                t = threading.Thread(target=input_thread, args=(path, tp, pad), daemon=True)
+                t.start()
+                active[path] = t
+                log(f"input: {name} ({path})")
+        if first and not active:
+            log("input: no DualSense yet; streaming a neutral controller until one appears")
+        first = False
+        time.sleep(1)
 
 
 # ---------------------------------------------------------------------------
@@ -731,10 +819,11 @@ class Session:
         max_free = 0
         per_pkt = None  # buffer space one queued report takes
         queued = 0
+        pending = False
         while self.alive:
             itv = max(5.0, self.mon.interval_ms) / 1000
             with self.pad.changed:
-                if self.pad.changes == seen:
+                if self.pad.changes == seen and not pending:
                     self.pad.changed.wait(itv)
             seen = self.pad.changes
             if not self.streaming:
@@ -742,10 +831,16 @@ class Session:
             free = self.free_space()
             max_free = max(max_free, free)
             queued = (max_free - free) // per_pkt if per_pkt else 0
-            if queued >= 2:  # two reports still waiting: skip, the next send is newer
+            # The adapter takes up to ~8 packets into its own buffers and sends
+            # one per connection event, so anything queued there is stale by the
+            # time it goes out (240 ms at 30 ms intervals). Keep at most one
+            # report in the adapter; the next send carries the newer state.
+            if queued >= 1 or self.mon.in_flight() >= 1:
                 skipped += 1
+                pending = True  # retry as soon as the adapter frees up
                 time.sleep(0.001)
                 continue
+            pending = False
             if self.notify(INPUT_H, self.pad.report(counter, self.features)):
                 counter += 1
                 self.sent += 1
@@ -758,7 +853,7 @@ class Session:
                 skipped += 1
             now = time.monotonic()
             if now - last_log > 5:
-                log(f"streaming: {self.sent} sent, {skipped} skipped (adapter busy), {queued} waiting, "
+                log(f"streaming: {self.sent} sent, {skipped} retries (adapter busy), {queued} waiting, "
                     f"link interval {self.mon.interval_ms:.2f} ms")
                 last_log = now
 
@@ -809,12 +904,7 @@ def main():
     mon.start()
 
     pad = Pad()
-    nodes = find_event_nodes()
-    for path, name, tp in nodes:
-        threading.Thread(target=input_thread, args=(path, tp, pad), daemon=True).start()
-        log(f"input: {name} ({path})")
-    if not nodes:
-        log("input: no DualSense found; streaming a neutral controller")
+    threading.Thread(target=input_watcher, args=(pad,), daemon=True).start()
 
     # ATT server first, so it is ours (not bluetoothd's) when the console connects.
     srv = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP)
