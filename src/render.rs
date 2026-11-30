@@ -43,6 +43,8 @@ pub enum Upscaler {
     Fsr,
     /// Nearest neighbour (pixel art, retro consoles).
     Pixel,
+    /// A RetroArch slang shader preset, run by librashader.
+    Shader,
 }
 
 impl Upscaler {
@@ -51,6 +53,7 @@ impl Upscaler {
             Upscaler::Smooth => "smooth",
             Upscaler::Fsr => "fsr",
             Upscaler::Pixel => "pixel",
+            Upscaler::Shader => "shader",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -58,6 +61,7 @@ impl Upscaler {
             "smooth" => Upscaler::Smooth,
             "fsr" => Upscaler::Fsr,
             "pixel" => Upscaler::Pixel,
+            "shader" => Upscaler::Shader,
             _ => return None,
         })
     }
@@ -112,6 +116,11 @@ pub struct Renderer {
     easu_target: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup, (u32, u32))>,
     hdr_supported: bool,
     hdr_out: bool,
+    /// Loaded librashader preset chain and the preset it came from.
+    shader: Option<(librashader::runtime::wgpu::FilterChain, std::path::PathBuf)>,
+    shader_frames: usize,
+    pub shader_error: Option<String>,
+    adapter: wgpu::AdapterInfo,
     params: wgpu::Buffer,
     linear: wgpu::Sampler,
     nearest: wgpu::Sampler,
@@ -188,6 +197,8 @@ impl Renderer {
         let limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("lookinglass"),
+            // librashader's on-disk shader cache uses pipeline caches.
+            required_features: adapter.features() & wgpu::Features::PIPELINE_CACHE,
             required_limits: wgpu::Limits {
                 max_texture_dimension_2d: limits.max_texture_dimension_2d,
                 ..wgpu::Limits::default()
@@ -434,6 +445,10 @@ impl Renderer {
             rcas_pipeline,
             up_params,
             easu_target: None,
+            shader: None,
+            shader_frames: 0,
+            shader_error: None,
+            adapter: info.clone(),
             hdr_supported,
             hdr_out: false,
             params,
@@ -569,6 +584,51 @@ impl Renderer {
             ],
         });
         self.easu_target = Some((tex, view, bg, (w, h)));
+    }
+
+    /// Load (or unload, with None) a slang shader preset. Compiles every
+    /// pass, so it can take a moment for big presets; results are cached.
+    pub fn set_shader(&mut self, path: Option<&std::path::Path>) {
+        let same = match (&self.shader, path) {
+            (Some((_, cur)), Some(p)) => cur == p,
+            (None, None) => true,
+            _ => false,
+        };
+        if same && self.shader_error.is_none() {
+            return;
+        }
+        self.shader = None;
+        self.shader_error = None;
+        let Some(path) = path else { return };
+        let t0 = std::time::Instant::now();
+        use librashader::presets::ShaderFeatures;
+        let opts = librashader::runtime::wgpu::FilterChainOptions {
+            force_no_mipmaps: false,
+            enable_cache: self.device.features().contains(wgpu::Features::PIPELINE_CACHE),
+            adapter_info: Some(self.adapter.clone()),
+        };
+        match librashader::runtime::wgpu::FilterChain::load_from_path(
+            path,
+            ShaderFeatures::ORIGINAL_ASPECT_UNIFORMS | ShaderFeatures::FRAMETIME_UNIFORMS,
+            &self.device,
+            &self.queue,
+            Some(&opts),
+        ) {
+            Ok(chain) => {
+                log::info!("shader preset {} loaded in {:.0} ms", path.display(), t0.elapsed().as_secs_f64() * 1000.0);
+                self.shader = Some((chain, path.to_path_buf()));
+            }
+            Err(e) => {
+                log::warn!("shader preset {}: {e}", path.display());
+                self.shader_error = Some(format!("{}: {e}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                // Remember the path so we don't retry every frame.
+                self.shader = None;
+            }
+        }
+    }
+
+    pub fn shader_loaded(&self) -> bool {
+        self.shader.is_some()
     }
 
     pub fn hdr_supported(&self) -> bool {
@@ -781,7 +841,40 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
             let (x, y, w, h, exact) = self.viewport(&s.format);
-            if fsr {
+            let use_shader = self.upscaler == Upscaler::Shader && self.shader.is_some();
+            if use_shader {
+                // Clear (letterbox), then let the preset chain draw the picture
+                // into the viewport.
+                enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("clear"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    ..Default::default()
+                });
+            }
+            if use_shader {
+                let (chain, _) = self.shader.as_mut().unwrap();
+                let out = librashader::runtime::wgpu::WgpuOutputView::new_from_raw(
+                    &view,
+                    librashader::runtime::Size { width: self.config.width, height: self.config.height },
+                    self.config.format,
+                );
+                let vp = librashader::runtime::Viewport {
+                    x,
+                    y,
+                    mvp: None,
+                    output: out,
+                    size: librashader::runtime::Size { width: w as u32, height: h as u32 },
+                };
+                self.shader_frames += 1;
+                if let Err(e) = chain.frame(&s.rgb, &vp, &mut enc, self.shader_frames, None) {
+                    log::warn!("shader frame: {e}");
+                }
+            } else if fsr {
                 // EASU: converted picture → viewport-sized texture.
                 let (_, easu_view, rcas_bg, _) = self.easu_target.as_ref().unwrap();
                 {

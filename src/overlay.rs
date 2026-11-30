@@ -32,6 +32,8 @@ pub enum MenuAction {
     ToggleMenuBar,
     ToggleHdr,
     SetUpscaler(crate::render::Upscaler),
+    /// Preset path relative to the shaders folder.
+    SetShader(String),
     /// RCAS sharpening in stops (0 = strongest).
     SetSharpness(f32),
     SelectProfile(String),
@@ -158,6 +160,9 @@ pub struct MenuInfo {
     pub av_sync: bool,
     pub audio_quantum: u32,
     pub upscaler: crate::render::Upscaler,
+    pub shader_preset: Option<String>,
+    pub shader_index: std::sync::Arc<Vec<(String, Vec<String>)>>,
+    pub shader_error: Option<String>,
     pub sharpness: f32,
     pub profile: String,
     pub profiles: Vec<String>,
@@ -704,6 +709,56 @@ impl Menus<'_> {
                     self.act(ui, MenuAction::SetUpscaler(u));
                 }
             }
+            ui.separator();
+            let cur = if self.info.upscaler == Shader { self.info.shader_preset.clone() } else { None };
+            let title = match &cur {
+                Some(p) => format!("Shader: {}", p.rsplit('/').next().unwrap_or(p).trim_end_matches(".slangp")),
+                None => "Shader preset".to_string(),
+            };
+            ui.menu_button(title, |ui| {
+                ui.set_min_width(360.0);
+                if self.info.shader_index.is_empty() {
+                    ui.label(egui::RichText::new("No shaders installed. Run: ./install.sh --with-shaders").weak());
+                    return;
+                }
+                ui.label(egui::RichText::new("Upscalers").weak());
+                for (label, rel) in CURATED_UPSCALE {
+                    if ui.add(egui::Button::selectable(cur.as_deref() == Some(rel), *label)).clicked() {
+                        self.act(ui, MenuAction::SetShader(rel.to_string()));
+                    }
+                }
+                ui.separator();
+                ui.label(egui::RichText::new("Retro looks").weak());
+                for (label, rel) in CURATED_RETRO {
+                    if ui.add(egui::Button::selectable(cur.as_deref() == Some(rel), *label)).clicked() {
+                        self.act(ui, MenuAction::SetShader(rel.to_string()));
+                    }
+                }
+                ui.separator();
+                ui.menu_button(format!("Browse all ({} presets)", self.info.shader_index.iter().map(|c| c.1.len()).sum::<usize>()), |ui| {
+                    let index = self.info.shader_index.clone();
+                    for (cat, presets) in index.iter() {
+                        ui.menu_button(format!("{cat}  ({})", presets.len()), |ui| {
+                            ui.set_min_width(420.0);
+                            egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                                for rel in presets {
+                                    let short = rel.strip_prefix(&format!("{cat}/")).unwrap_or(rel).trim_end_matches(".slangp");
+                                    if ui.add(egui::Button::selectable(cur.as_deref() == Some(rel), short)).clicked() {
+                                        self.act(ui, MenuAction::SetShader(rel.clone()));
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
+                if let Some(e) = &self.info.shader_error {
+                    ui.separator();
+                    ui.label(egui::RichText::new(format!("Failed to load: {e}")).weak().small());
+                }
+                if self.info.hdr_active {
+                    ui.label(egui::RichText::new("Shaders are made for SDR: with HDR output on, colours may look off.").weak().small());
+                }
+            });
             if self.info.upscaler == Fsr {
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -1037,3 +1092,21 @@ fn latency_graph(ui: &mut egui::Ui, d: &PerfData, green: egui::Color32, blue: eg
             .color(egui::Color32::from_gray(150)),
     );
 }
+
+/// Curated slang presets (paths relative to the slang-shaders folder).
+/// Costs measured at 1440p → 4K on an RTX 5080 (extra capture → screen).
+/// ArtCNN C4F32 is left out: ~100 ms per frame at 1440p input.
+const CURATED_UPSCALE: &[(&str, &str)] = &[
+    ("NVIDIA Image Scaling (NIS)  · +0.4 ms", "edge-smoothing/nis/nis.slangp"),
+    ("FSR 1 (libretro version)", "edge-smoothing/fsr/fsr.slangp"),
+    ("ArtCNN C4F16 — neural  · +6 ms", "edge-smoothing/artcnn/artcnn-c4f16-2x-luma.slangp"),
+    ("ArtCNN C4F16 sharp — neural  · +6 ms", "edge-smoothing/artcnn/artcnn-c4f16-ds-2x-luma.slangp"),
+    ("NNEDI3 (16 neurons, 2× RGB)", "edge-smoothing/nnedi3/nnedi3-nns16-2x-rgb.slangp"),
+    ("Lanczos 3", "interpolation/lanczos3-fast.slangp"),
+];
+const CURATED_RETRO: &[(&str, &str)] = &[
+    ("ScaleFX — pixel art", "edge-smoothing/scalefx/scalefx.slangp"),
+    ("xBRZ freescale — pixel art", "edge-smoothing/xbrz/xbrz-freescale.slangp"),
+    ("CRT: Guest Advanced  · +1 ms", "crt/crt-guest-advanced.slangp"),
+    ("CRT: Geom", "crt/crt-geom.slangp"),
+];

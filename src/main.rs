@@ -177,6 +177,9 @@ struct App {
     /// that time (for comparing scaling modes on an identical picture).
     freeze_at: Option<f64>,
     last_slot: usize,
+    /// Shader preset last handed to the renderer (avoid reloading a failing one).
+    shader_tried: Option<std::path::PathBuf>,
+    shader_index: Arc<Vec<(String, Vec<String>)>>,
     /// Snap the window to the picture's aspect at this time (debounced after
     /// resizes so a user's drag isn't fought mid-way).
     snap_at: Option<u64>,
@@ -483,6 +486,10 @@ impl App {
                 (render::Upscaler::Fsr, false) => "FSR 1 (idle: not enlarging)".to_string(),
                 (render::Upscaler::Smooth, _) => "smooth".to_string(),
                 (render::Upscaler::Pixel, _) => "pixel".to_string(),
+                (render::Upscaler::Shader, _) => match self.renderer.as_ref().is_some_and(|r| r.shader_loaded()) {
+                    true => format!("shader: {}", self.pget::<String>("shader_preset").unwrap_or_default()),
+                    false => "shader (not loaded)".to_string(),
+                },
             },
         ));
         rows.push((
@@ -572,6 +579,46 @@ impl App {
     fn title(&self) -> String {
         let p = self.profile();
         if p == "Default" { format!("LookinGlass — {}", self.device) } else { format!("LookinGlass — {p}") }
+    }
+
+    /// Where RetroArch slang shaders live (git clone of libretro/slang-shaders).
+    fn shaders_dir() -> std::path::PathBuf {
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
+        base.join("lookinglass/slang-shaders")
+    }
+
+    /// Category → preset paths (relative to shaders_dir), sorted.
+    fn index_shaders() -> Vec<(String, Vec<String>)> {
+        fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, root, out);
+                } else if p.extension().is_some_and(|x| x == "slangp") {
+                    if let Ok(rel) = p.strip_prefix(root) {
+                        out.push(rel.to_string_lossy().into_owned());
+                    }
+                }
+            }
+        }
+        let root = Self::shaders_dir();
+        let mut cats = Vec::new();
+        let Ok(rd) = std::fs::read_dir(&root) else { return cats };
+        let mut dirs: Vec<_> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect();
+        dirs.sort();
+        for d in dirs {
+            let mut v = Vec::new();
+            walk(&d, &root, &mut v);
+            if !v.is_empty() {
+                v.sort();
+                cats.push((d.file_name().unwrap().to_string_lossy().into_owned(), v));
+            }
+        }
+        cats
     }
 
     fn upscaler(&self) -> render::Upscaler {
@@ -841,8 +888,18 @@ impl App {
         self.sync_menu_bar();
         self.sync_hdr_output();
         let (up, sharp) = (self.upscaler(), self.sharpness());
+        let shader = (up == render::Upscaler::Shader)
+            .then(|| self.pget::<String>("shader_preset"))
+            .flatten()
+            .map(|rel| Self::shaders_dir().join(rel));
         if let Some(r) = self.renderer.as_mut() {
             r.set_upscaler(up, sharp);
+            // (Re)load only when the chosen preset changes, so a preset that
+            // fails to compile isn't retried every frame.
+            if self.shader_tried != shader {
+                r.set_shader(shader.as_deref());
+                self.shader_tried = shader;
+            }
         }
         let Some(w) = self.window() else { return };
         if !self.overlay.as_ref().is_some_and(|o| o.wants_frame()) {
@@ -867,6 +924,9 @@ impl App {
             hdr_note: self.hdr_note.clone(),
             av_sync: self.pget::<String>("av_mode").as_deref() == Some("sync"),
             upscaler: self.upscaler(),
+            shader_preset: self.pget::<String>("shader_preset"),
+            shader_index: self.shader_index.clone(),
+            shader_error: self.renderer.as_ref().and_then(|r| r.shader_error.clone()),
             sharpness: self.sharpness(),
             profile: self.profile(),
             profiles: self.profiles(),
@@ -922,6 +982,11 @@ impl App {
             CenterWindow => self.center_window(),
             ToggleMenuBar => self.toggle_menu_bar(),
             SetUpscaler(u) => self.pset("upscaler", u.as_str()),
+            SetShader(rel) => {
+                self.pset("shader_preset", &rel);
+                self.pset("upscaler", "shader");
+                self.shader_tried = None;
+            }
             SetSharpness(stops) => {
                 self.pset("sharpness", format!("{:.2}", stops.clamp(0.0, 2.0)));
             }
@@ -1385,7 +1450,7 @@ impl App {
 
     fn counters(&self) -> String {
         let c = &self.mailbox.counters;
-        format!(
+        let mut base = format!(
             "capture: {} dequeued, {} superseded (not shown), {} sequence gaps, {} source-change events, {} renegotiations\n{}",
             c.dequeued.load(Ordering::Relaxed),
             c.superseded.load(Ordering::Relaxed),
@@ -1393,7 +1458,10 @@ impl App {
             c.source_change_events.load(Ordering::Relaxed),
             c.renegotiations.load(Ordering::Relaxed),
             self.pacer.describe(),
-        ) + &self.audio.as_ref().map(|a| format!("\n{}", a.summary())).unwrap_or_default()
+        );
+        let audio_line: String = self.audio.as_ref().map(|a| format!("\n{}", a.summary())).unwrap_or_default();
+        base.push_str(&audio_line);
+        base
     }
 
     fn header(&self) -> String {
@@ -1682,6 +1750,7 @@ impl ApplicationHandler<UserEvent> for App {
                     n if n.starts_with("profile_add:") => AddProfile(n["profile_add:".len()..].to_string()),
                     n if n.starts_with("profile:") => SelectProfile(n["profile:".len()..].to_string()),
                     "upscaler_fsr" => SetUpscaler(render::Upscaler::Fsr),
+                    n if n.starts_with("shader:") => SetShader(n["shader:".len()..].to_string()),
                     n if n.starts_with("upscaler:") => {
                         self.settings.set("upscaler", &n["upscaler:".len()..]);
                         continue;
@@ -1897,6 +1966,8 @@ fn main() -> Result<()> {
         alt_alone: false,
         queue: Default::default(),
         snap_at: None,
+        shader_tried: None,
+        shader_index: Arc::new(App::index_shaders()),
         freeze_at: std::env::var("LOOKINGLASS_TEST_FREEZE_AT").ok().and_then(|v| v.parse().ok()),
         last_slot: 0,
         #[cfg(target_os = "linux")]

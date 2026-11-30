@@ -6,6 +6,7 @@
 #
 #   ./install.sh                         build + install (reuses saved launch args)
 #   ./install.sh --args "--fullscreen"   set fixed menu-entry arguments ("" = none, the default)
+#   ./install.sh --with-shaders          also fetch RetroArch slang shaders (~130 MB, GPL)
 #   ./install.sh --uninstall
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -32,6 +33,17 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     refresh
     echo "Uninstalled (settings in $CONF kept)."
     exit 0
+fi
+
+if [[ "${1:-}" == "--with-shaders" ]]; then
+    SH="$DATA/lookinglass/slang-shaders"
+    if [[ -d "$SH/.git" ]]; then
+        git -C "$SH" pull --ff-only -q && echo "Updated shaders in $SH"
+    else
+        mkdir -p "$DATA/lookinglass"
+        git clone --depth 1 -q https://github.com/libretro/slang-shaders.git "$SH" && echo "Shaders installed in $SH"
+    fi
+    shift
 fi
 
 if [[ "${1:-}" == "--args" ]]; then

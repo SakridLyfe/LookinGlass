@@ -374,6 +374,7 @@ window closes.
 | Smooth (default) | bilinear; exact 1:1 copy when the window matches | soft, no artefacts |
 | **Sharp: FSR 1** | AMD FidelityFX Super Resolution 1, written in WGSL from the published algorithm. EASU (edge-adaptive 12-tap upscale, de-ringed) + RCAS (contrast-adaptive sharpening, Sharpness slider) | enlarging, e.g. 1440p on the 4K DP-6 |
 | Pixel | nearest neighbour | retro / pixel-art sources |
+| **Shader preset** | any RetroArch slang preset, run by librashader (wgpu runtime) | upscalers, CRT looks, pixel-art scalers |
 
 - FSR works on a single frame, so it needs no motion vectors. It runs only
   when the picture is enlarged; at 1:1 or when shrinking it falls back to
@@ -382,10 +383,35 @@ window closes.
   (1.45 → 1.67 ms median), no change in smoothness.
 - Visibly crisper edges than bilinear on the same frozen frame, with no
   visible ringing.
+### Shaders (RetroArch slang presets)
+
+Fetch the libretro `slang-shaders` collection (~2,600 presets, ~130 MB,
+mostly GPL; kept outside this repo) and pick one under **View ▸ Scaling ▸
+Shader preset** (quick list, or *Browse all* by category):
+
+```sh
+./install.sh --with-shaders      # into ~/.local/share/lookinglass/slang-shaders (re-run to update)
+```
+
+Measured at 1440p → 4K on an RTX 5080, DP-6 VRR (extra capture → screen
+over Smooth's ~1.45 ms; all stayed at 60 fps):
+
+| preset | extra | notes |
+|---|---|---|
+| NIS (NVIDIA Image Scaling) | +0.4 ms | similar to FSR 1 |
+| CRT: Guest Advanced | +1 ms | CRT look for retro consoles |
+| ArtCNN C4F16 (neural, 2×) | +6 ms | slightly cleaner curves than FSR; costs a lot |
+| ArtCNN C4F32 | ~+100 ms | too heavy at 1440p input; not in the quick list |
+
+On the same frozen frame, FSR 1, NIS and ArtCNN are all clearly crisper
+than Smooth. At this 1.5× ratio ArtCNN's advantage over FSR/NIS is small, so
+FSR 1 or NIS is the better trade for play. Shaders expect SDR input; with HDR
+output on, colours may look off. Presets compile on first use (~0.1–1 s)
+and are cached.
+
 - DLSS, FSR 2/3 and XeSS need the game's motion vectors and depth, which a
-  video feed doesn't have. Possible later additions: RetroArch shaders via
-  librashader (its wgpu runtime matches LookinGlass's wgpu 30), and AI video
-  upscaling (NVIDIA RTX Video SDK on Windows, Maxine on Linux).
+  video feed doesn't have. A possible later addition is AI video upscaling
+  (NVIDIA RTX Video SDK on Windows, Maxine on Linux).
 
 ## Input profiles
 
