@@ -68,7 +68,10 @@ Modelled on Steam's controller order and DSX:
 
 ## Phases
 
-1. **Service.** Port the prototype to Rust (`src/bin/lookinglass-pad.rs`),
+1. **Service** (done 2026-11-30: same link, ~94 reports/s, ~9.5 ms in the
+   adapter as the prototype; install with `./install.sh --service`, test with
+   `lookinglass-pad ctl enable|disable|pair|forget|wake|status`).
+   Port the prototype to Rust (`src/bin/lookinglass-pad.rs`),
    socket API, systemd unit and install step. Same behaviour as the script:
    single-packet reports, ≤1 in flight, wake on press, 30-byte motion
    carrier, bond file. LookinGlass overlay reads stats from the socket.
@@ -82,6 +85,66 @@ Modelled on Steam's controller order and DSX:
    Bluetooth identity. Test whether the RTL8761B can run several peripheral
    links with separate (random static) addresses from one adapter; otherwise
    one USB adapter per extra player.
+
+## Keyboard and mouse (phase 3): what works
+
+Notes gathered from ConsoleTuner (Titan / MaxAim DI), antimicroX, reWASD and
+Steam Input users, JoyShockMapper / GyroWiki, and our own gyro work.
+
+**Mouse aim: prefer the gyro channel.** Mouse-to-stick is the hard part every
+adapter fights: the game applies its own stick deadzone, response curve and
+acceleration, so a mouse movement doesn't map to a fixed turn, and the stick
+must snap back to centre between mouse reports (jitter). Our Pro Controller 2
+has a motion channel the console reads as an orientation, and gyro aiming in
+Switch games is linear and has no deadzone. So in games with gyro aim
+(Zelda, Splatoon, Metroid Prime, most shooters):
+
+- mouse counts → rotation: Δyaw = Δx·k, Δpitch = Δy·k (deg per count), folded
+  into the orientation quaternion exactly like the DualSense gyro is. 1:1,
+  no deadzone, no acceleration, no snap-back.
+- one sensitivity value ("degrees per 1000 counts"), plus optional invert Y.
+- a recenter key (the game's own recenter is usually a button; we can also
+  reset our orientation).
+
+**Mouse to right stick** (games without gyro aim, camera control):
+
+- velocity, not position: counts per report interval × sensitivity →
+  deflection.
+- **deadzone compensation**: start output just outside the game's stick
+  deadzone (console games often use different X/Y deadzones; ConsoleTuner
+  tunes deadzone first, "until there are no gaps in slow movement").
+- **acceleration cancel**: an exponent on the response (values below 1 boost
+  slow movement) to undo the game's own acceleration curve; tuned after the
+  deadzone. ConsoleTuner order: deadzone → shape → acceleration → sensitivity.
+- **hold / decay**: keep the last deflection for a short time (one or two
+  report intervals) after the mouse stops, then return to centre, so slow
+  movement doesn't stutter between mouse reports. Smoothing over a short
+  window trades latency for steadiness; useful at low DPI.
+- **circular clamp** ("stickize") so diagonals don't exceed the stick's
+  circle; antimicroX uses a wide diagonal range (65–90°) for mouse-to-stick.
+- per-game profile (the response depends on the game), with a circle test:
+  move the mouse in a circle and tune until the camera traces a circle.
+
+**Keyboard to left stick (WASD):**
+
+- each key adds a unit vector; normalise the sum so diagonals have length 1
+  (not √2) and opposite keys cancel instead of leaving residue.
+- **walk modifier** (e.g. hold Alt or Ctrl): scale to ~0.4–0.5 deflection;
+  full deflection otherwise.
+- a short ramp (antimicroX: even 0.01 s helps) avoids instant 0→1 jumps that
+  some games treat as a dash.
+
+**Buttons:** default layout like PC ports (Space = B/jump, E = A/interact,
+Shift = sprint (L3 or a button per game), mouse buttons = ZR/ZL, wheel =
+L/R or d-pad, Esc = Plus, Tab = Minus, Q/R = L/R), all remappable per
+profile.
+
+**Capturing the devices:** while "Send to console" is on with keyboard and
+mouse as the source, the service grabs them exclusively (EVIOCGRAB) so the
+desktop doesn't also act on the input, and releases them on a hotkey
+(e.g. Ctrl+Alt+Esc, also shown in LookinGlass) or when sending stops.
+LookinGlass's own shortcuts that don't overlap can stay; overlapping ones are
+off while grabbed.
 
 ## Known limits
 

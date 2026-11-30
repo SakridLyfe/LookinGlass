@@ -99,6 +99,11 @@ input profile (each menu says which profile).
   - `--device`, `--audio-input` and `--no-audio` on the command line still
     override the menu. If a saved video device has disappeared, LookinGlass
     falls back to `/dev/video0`.
+- **Controller to console (experimental).** `./install.sh --service`
+  installs `lookinglass-pad`, a system service that sends the DualSense to a
+  Switch 2 as a Pro Controller 2 over this PC's Bluetooth adapter (pairing,
+  wake on button press, gyro). Turn it on with `lookinglass-pad ctl enable`;
+  the Input menu is next. Plan and notes: [INPUT.md](INPUT.md).
 - **Performance overlay** (P). A top-left panel covering the last ~5 s.
   Settings ▸ Performance overlay picks how much it shows, like Steam's
   overlay levels: *Compact* (one line: fps, video latency, A/V offset),

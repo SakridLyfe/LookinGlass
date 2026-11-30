@@ -2025,7 +2025,7 @@ fn main() -> Result<()> {
         sync_delay_ns: 0,
         start_rec_after: None,
         stats: stats::Stats::default(),
-        controller: Default::default(),
+        controller: std::cell::RefCell::new(controller::ControllerReader::with_service()),
         fb_buf: Vec::new(),
         last_format: None,
         start_ns: 0,

@@ -1,0 +1,23 @@
+[Unit]
+Description=LookinGlass controller bridge (PC controller to Switch 2 over Bluetooth)
+Documentation=file://@REPO@/INPUT.md
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+ExecStart=/usr/local/bin/lookinglass-pad
+# Members of this group may control the bridge through /run/lookinglass/pad.sock.
+Environment=LOOKINGLASS_PAD_GROUP=@GROUP@
+RuntimeDirectory=lookinglass
+RuntimeDirectoryMode=0755
+StateDirectory=lookinglass-pad
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=full
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

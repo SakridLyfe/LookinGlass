@@ -763,6 +763,14 @@ fn controller_section(ui: &mut egui::Ui, c: &crate::controller::ControllerStats,
             },
         ),
         (
+            "Console",
+            match (c.state.as_str(), c.player) {
+                ("", _) => "prototype script".to_string(),
+                (st, Some(p)) => format!("Player {p} · {st}"),
+                (st, None) => st.to_string(),
+            },
+        ),
+        (
             "Packets",
             match c.mode.as_str() {
                 "single" => "one per report".to_string(),

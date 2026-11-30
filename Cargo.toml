@@ -2,8 +2,10 @@
 name = "lookinglass"
 version = "0.1.0"
 edition = "2024"
+default-run = "lookinglass"
 
 [dependencies]
+aes = "0.8"
 anyhow = "1.0.105"
 cpal = { version = "0.18", features = ["pipewire"] }
 egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
@@ -14,6 +16,7 @@ librashader = { version = "0.12.1", default-features = false, features = ["runti
 log = "0.4.35"
 pollster = "1.0.3"
 raw-window-handle = "0.6"
+serde_json = "1"
 wgpu = "30.0.2"
 winit = "0.30.13"
 

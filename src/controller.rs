@@ -1,9 +1,18 @@
-//! Stats from the Switch 2 controller bridge (tools/switch2_pair_test.py),
-//! shown in the performance overlay. The bridge writes
-//! $XDG_RUNTIME_DIR/lookinglass-controller.stats a few times a second as
-//! "key value..." lines; it's ignored once it's more than 2 s old.
+//! The Switch 2 controller bridge, seen from LookinGlass: live stats for the
+//! overlay, and commands for the Input menu.
+//!
+//! The bridge is the lookinglass-pad service (src/bin/lookinglass-pad), reached
+//! over /run/lookinglass/pad.sock with one JSON object per line. The Python
+//! prototype (tools/switch2_pair_test.py) instead writes
+//! $XDG_RUNTIME_DIR/lookinglass-controller.stats as "key value..." lines; that
+//! is read when the service isn't running. Stats older than 2 s are ignored.
 
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const SOCKET: &str = "/run/lookinglass/pad.sock";
 
 #[derive(Clone, Debug, Default)]
 pub struct ControllerStats {
@@ -18,6 +27,92 @@ pub struct ControllerStats {
     pub adapter: Vec<f32>,
     /// Per button press: press -> report handed to the adapter (ms).
     pub wait: Vec<f32>,
+    /// Service only: bridge switched on, paired, its state ("off", "pairing",
+    /// "waiting", "connecting", "connected") and the console's player number.
+    pub enabled: bool,
+    #[allow(dead_code)] // for the Input menu (INPUT.md phase 2)
+    pub bonded: bool,
+    pub state: String,
+    pub player: Option<u8>,
+}
+
+fn parse_json(line: &str) -> Option<ControllerStats> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if v["type"] != "stats" {
+        return None;
+    }
+    let nums = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect()).unwrap_or_default();
+    Some(ControllerStats {
+        connected: v["connected"].as_bool().unwrap_or(false),
+        link_ms: v["link_ms"].as_f64().unwrap_or(0.0) as f32,
+        rate: v["rate"].as_u64().unwrap_or(0) as u32,
+        mode: v["mode"].as_str().unwrap_or("single").to_string(),
+        input: v["input"].as_str().unwrap_or("none").to_string(),
+        adapter: nums("adapter"),
+        wait: nums("wait"),
+        enabled: v["enabled"].as_bool().unwrap_or(false),
+        bonded: v["bonded"].as_bool().unwrap_or(false),
+        state: v["state"].as_str().unwrap_or("").to_string(),
+        player: v["player"].as_u64().map(|p| p as u8),
+    })
+}
+
+/// Connection to the lookinglass-pad service: a background thread keeps it
+/// subscribed (reconnecting every 2 s) and holds the newest stats.
+#[derive(Clone, Default)]
+pub struct PadClient {
+    latest: Arc<Mutex<Option<(Instant, ControllerStats)>>>,
+    writer: Arc<Mutex<Option<UnixStream>>>,
+}
+
+impl PadClient {
+    pub fn start() -> Self {
+        let c = Self::default();
+        let me = c.clone();
+        std::thread::Builder::new()
+            .name("pad-client".into())
+            .spawn(move || loop {
+                if let Ok(s) = UnixStream::connect(SOCKET) {
+                    log::info!("connected to the controller bridge service");
+                    if let Ok(mut w) = s.try_clone() {
+                        let _ = writeln!(w, "{}", serde_json::json!({"cmd": "subscribe"}));
+                        *me.writer.lock().unwrap() = Some(w);
+                    }
+                    for line in BufReader::new(s).lines() {
+                        let Ok(line) = line else { break };
+                        if let Some(st) = parse_json(&line) {
+                            *me.latest.lock().unwrap() = Some((Instant::now(), st));
+                        }
+                    }
+                    *me.writer.lock().unwrap() = None;
+                    *me.latest.lock().unwrap() = None;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            })
+            .expect("spawn pad client");
+        c
+    }
+
+    /// Whether the service is reachable.
+    #[allow(dead_code)] // for the Input menu (INPUT.md phase 2)
+    pub fn available(&self) -> bool {
+        self.writer.lock().unwrap().is_some()
+    }
+
+    /// Newest service stats (even when the bridge is off).
+    pub fn stats(&self) -> Option<ControllerStats> {
+        self.latest.lock().unwrap().as_ref().filter(|(t, _)| t.elapsed() < Duration::from_secs(2)).map(|(_, s)| s.clone())
+    }
+
+    /// Send one command object, e.g. json!({"cmd": "enable"}).
+    #[allow(dead_code)] // for the Input menu (INPUT.md phase 2)
+    pub fn send(&self, v: serde_json::Value) -> bool {
+        let mut g = self.writer.lock().unwrap();
+        match g.as_mut() {
+            Some(w) => writeln!(w, "{v}").is_ok(),
+            None => false,
+        }
+    }
 }
 
 fn path() -> Option<std::path::PathBuf> {
@@ -47,15 +142,25 @@ fn parse(text: &str) -> Option<ControllerStats> {
     (now - t < 2.0).then_some(s)
 }
 
-/// Re-reads the stats file at most every 200 ms.
+/// Stats for the overlay: the service's while its bridge is on, otherwise the
+/// prototype's stats file (re-read at most every 200 ms).
 #[derive(Default)]
 pub struct ControllerReader {
     last: Option<Instant>,
     cached: Option<ControllerStats>,
+    pub client: Option<PadClient>,
 }
 
 impl ControllerReader {
+    /// Reader that also talks to the lookinglass-pad service.
+    pub fn with_service() -> Self {
+        Self { client: Some(PadClient::start()), ..Default::default() }
+    }
+
     pub fn get(&mut self) -> Option<ControllerStats> {
+        if let Some(s) = self.client.as_ref().and_then(|c| c.stats()).filter(|s| s.enabled) {
+            return Some(s);
+        }
         if self.last.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {
             self.last = Some(Instant::now());
             self.cached = path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| parse(&t));

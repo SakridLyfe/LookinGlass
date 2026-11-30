@@ -8,6 +8,8 @@
 #   ./install.sh --args "--fullscreen"   set fixed menu-entry arguments ("" = none, the default)
 #   ./install.sh --with-shaders          also fetch RetroArch slang shaders (~130 MB, GPL)
 #   ./install.sh --uninstall
+#   ./install.sh --service               install the controller bridge service (sudo)
+#   ./install.sh --uninstall-service
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -32,6 +34,34 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     rm -fv "$BIN_DIR/lookinglass" "$APPS/lookinglass.desktop" "$ICONS/lookinglass.svg"
     refresh
     echo "Uninstalled (settings in $CONF kept)."
+    exit 0
+fi
+
+# Controller bridge (Input menu): a system service, so this part uses sudo.
+if [[ "${1:-}" == "--service" ]]; then
+    cargo build --release --bin lookinglass-pad
+    GROUP="$(id -gn)"
+    sudo install -Dm755 target/release/lookinglass-pad /usr/local/bin/lookinglass-pad
+    sed -e "s|@GROUP@|$GROUP|g" -e "s|@REPO@|$PWD|g" packaging/lookinglass-pad.service.in \
+        | sudo tee /etc/systemd/system/lookinglass-pad.service >/dev/null
+    # Keep the console pairing made by tools/switch2_pair_test.py.
+    if [[ -f "$CONF/switch2_bond.json" ]] && ! sudo test -f /var/lib/lookinglass-pad/bond.json; then
+        sudo install -Dm600 "$CONF/switch2_bond.json" /var/lib/lookinglass-pad/bond.json
+        echo "Copied the console pairing from $CONF/switch2_bond.json"
+    fi
+    sudo systemctl daemon-reload
+    sudo systemctl enable lookinglass-pad.service
+    sudo systemctl restart lookinglass-pad.service
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -S /run/lookinglass/pad.sock ]] && break; sleep 0.3; done
+    echo "Installed lookinglass-pad.service (group $GROUP controls it). It starts with the bridge off:"
+    echo "  lookinglass-pad ctl enable    # or Input ▸ Send to console in LookinGlass"
+    exit 0
+fi
+if [[ "${1:-}" == "--uninstall-service" ]]; then
+    sudo systemctl disable --now lookinglass-pad.service || true
+    sudo rm -fv /etc/systemd/system/lookinglass-pad.service /usr/local/bin/lookinglass-pad
+    sudo systemctl daemon-reload
+    echo "Removed the service (pairing kept in /var/lib/lookinglass-pad)."
     exit 0
 fi
 
