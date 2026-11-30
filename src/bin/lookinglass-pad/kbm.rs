@@ -268,8 +268,12 @@ impl Kbm {
         }
     }
 
-    /// Evdev codes held now.
+    /// Evdev codes held now, for the Key map window. Empty unless captured:
+    /// what's typed on the desktop (passwords included) must never be published.
     pub fn held(&self) -> Vec<u16> {
+        if !self.active() {
+            return Vec::new();
+        }
         let mut v: Vec<u16> = self.st.lock().unwrap().keys.iter().copied().collect();
         v.sort();
         v
@@ -439,10 +443,12 @@ impl Kbm {
         // Lock order everywhere: cfg, then st.
         let cfg = self.cfg.lock().unwrap();
         let mut st = self.st.lock().unwrap();
-        if down {
-            st.keys.insert(code);
-        } else {
+        // Not captured: this is desktop typing. Keep only the modifiers the
+        // release hotkeys need.
+        if !down {
             st.keys.remove(&code);
+        } else if active || MODIFIERS.contains(&code) {
+            st.keys.insert(code);
         }
         if !active {
             return;
@@ -781,6 +787,19 @@ mod tests {
         k.st.lock().unwrap().keys = HashSet::from([17u16, KEY_LEFTALT]); // walk
         let (_, y) = k.sample(Instant::now(), [0; 3]).left.unwrap();
         assert!((y - 0.45).abs() < 1e-5);
+    }
+
+    #[test]
+    fn desktop_typing_is_not_recorded_or_published() {
+        let pad = Pad::new();
+        for code in [30u16, 57, 18, KEY_LEFTCTRL] {
+            pad.kbm.key(&pad, code, true);
+        }
+        assert!(pad.kbm.held().is_empty());
+        assert_eq!(pad.kbm.st.lock().unwrap().keys, HashSet::from([KEY_LEFTCTRL]));
+        pad.kbm.captured.store(true, Ordering::SeqCst);
+        pad.kbm.key(&pad, 57, true);
+        assert!(pad.kbm.held().contains(&57));
     }
 
     #[test]
