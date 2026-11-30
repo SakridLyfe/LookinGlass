@@ -73,7 +73,7 @@ fullscreen.
 |---|---|
 | *(right-click, top)* | **Fullscreen ▸** (click: this display · hover: pick a display) · **Windowed ▸** (click: previous size · hover: 480p · SD … 2160p · 4K UHD content sizes) · **Center window** (C) |
 | **View** | the three window commands above (menu bar) · **Performance overlay** (P) · **Menu bar** (Alt) |
-| **Audio** | **Mute** (M) · **Volume** slider · **Prioritize low latency** / **Force A/V sync** · **Input ▸** (capture card's audio, automatic · other inputs · no audio) · **Output ▸** (system default · devices) |
+| **Audio** | **Mute** (M) · **Volume** slider · **Prioritize low latency** / **Force A/V sync** · **Audio buffer** (Standard 5.3 ms · Low 2.7 ms · Lowest 1.3 ms) · **Input ▸** (capture card's audio, automatic · other inputs · no audio) · **Output ▸** (system default · devices) |
 | **Capture** | **Video input ▸** · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) · **Print stats to log** (S) |
 | **Record** | start/stop recording (Alt+F9) · instant replay on/off · save replay (Alt+F10) · open recordings folder. The title shows a red timer while recording. |
 | **Settings** | *When LookinGlass opens*: remember last display, mode and size · fullscreen on main display · windowed on main display |
@@ -305,6 +305,21 @@ window closes.
     latency, underruns and trims.
 - **Options:** `--no-audio` turns it off; `--audio-input NAME` picks another
   input (it matches the card by name by default).
+- **Audio buffer** (Audio menu, remembered; `--audio-quantum` overrides).
+  This sets the PipeWire cycle LookinGlass asks for, which sets its own
+  buffer and the output side's buffering:
+
+  | buffer | est. audio delay | underruns |
+  |---|---|---|
+  | Standard, 256 frames (5.3 ms) | 58.7 ms | 0 / 20 s |
+  | **Low, 128 frames (2.7 ms), default** | **45.3 ms** | 0 / 2×60 s, 1 / 90 s |
+  | Lowest, 64 frames (1.3 ms) | 38.7 ms | 7 / 20 s (crackles) |
+
+  The floor is the capture card. The sc0710 moves audio in fixed 16 KB DMA
+  transfers (`DMA_AUDIO_TRANSFER_SIZE`), i.e. 1,024-frame (21.3 ms) chunks,
+  and PipeWire needs about one chunk buffered to play smoothly between
+  them. So ~21–24 ms of the delay is hardware and can't be tuned away. The
+  rest is the output device; USB headsets add their own buffering.
 - **A/V mode** (Audio menu, remembered):
   - **Prioritize low latency** (default): each frame is shown the moment it
     arrives. The audio trails the picture by the audio path's delay

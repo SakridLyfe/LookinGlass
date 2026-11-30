@@ -45,7 +45,7 @@ lookinglass [options]
   --record-audio NAME  audio input for recordings (default: the card's own; none = off)
   --no-audio           don't play the card's audio
   --audio-input NAME   audio input to play (default: the card's own)
-  --audio-quantum N    audio frames per cycle (default 256 = 5.3 ms)
+  --audio-quantum N    audio frames per cycle (default: Audio buffer setting, 128 = 2.7 ms)
   --restart-every SECS force a capture renegotiation periodically (tests recovery)
   --pace on|off        vblank-phase pacing on fixed-refresh outputs (default on)
 right-click: menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
@@ -72,7 +72,8 @@ struct Args {
     record_audio: Option<String>,
     no_audio: bool,
     audio_input: Option<String>,
-    audio_quantum: u32,
+    /// From the command line (overrides Audio ▸ Audio buffer).
+    audio_quantum: Option<u32>,
 }
 
 fn parse_args() -> Result<Args> {
@@ -94,7 +95,7 @@ fn parse_args() -> Result<Args> {
         record_audio: None,
         no_audio: false,
         audio_input: None,
-        audio_quantum: 256,
+        audio_quantum: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -125,7 +126,7 @@ fn parse_args() -> Result<Args> {
             "--record-audio" => a.record_audio = Some(val()?),
             "--no-audio" => a.no_audio = true,
             "--audio-input" => a.audio_input = Some(val()?),
-            "--audio-quantum" => a.audio_quantum = val()?.parse()?,
+            "--audio-quantum" => a.audio_quantum = Some(val()?.parse()?),
             "--restart-every" => a.restart_every = Some(val()?.parse()?),
             "--pace" => a.pace = val()? != "off",
             "-h" | "--help" => {
@@ -306,7 +307,7 @@ impl App {
             input,
             output,
             card_name: self.card_name.clone(),
-            quantum: self.args.audio_quantum,
+            quantum: self.audio_quantum(),
             volume: self.settings.get("volume").unwrap_or(0.8),
             muted: self.settings.get("muted").unwrap_or(false),
         }) {
@@ -481,6 +482,12 @@ impl App {
             ));
         }
         overlay::PerfData { latency, app, interval, nominal, rows, audio, sync_ms }
+    }
+
+    /// Audio frames per cycle: command line, else Audio ▸ Audio buffer,
+    /// else 128 (2.7 ms; 0 underruns in 2×60 s, 1 in 90 s here).
+    fn audio_quantum(&self) -> u32 {
+        self.args.audio_quantum.or_else(|| self.settings.get("audio_quantum")).unwrap_or(128)
     }
 
     fn menu_bar_setting(&self) -> bool {
@@ -673,6 +680,7 @@ impl App {
             devices: self.device_menu(),
             menu_bar: self.menu_bar_shown(),
             av_sync: self.settings.get::<String>("av_mode").as_deref() == Some("sync"),
+            audio_quantum: self.audio_quantum(),
             menu_bar_setting: self.menu_bar_setting(),
             main_display: main_display_name(),
             audio_note: self.audio_note.clone(),
@@ -723,6 +731,12 @@ impl App {
             SetVolume(v) => self.set_volume(v),
             CenterWindow => self.center_window(),
             ToggleMenuBar => self.toggle_menu_bar(),
+            SetAudioQuantum(q) => {
+                self.settings.set("audio_quantum", q);
+                self.settings.save();
+                self.args.audio_quantum = None;
+                self.start_audio();
+            }
             SetAvSync(on) => {
                 self.settings.set("av_mode", if on { "sync" } else { "latency" });
                 self.settings.save();

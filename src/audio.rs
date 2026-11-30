@@ -33,6 +33,11 @@ pub struct Shared {
     volume: AtomicU32,
     muted: AtomicBool,
     pub underruns: AtomicU64,
+    /// Monotonic ns of the first and last underrun (0 = none).
+    pub first_underrun_ns: AtomicU64,
+    pub last_underrun_ns: AtomicU64,
+    /// When the streams started (monotonic ns).
+    pub started_ns: AtomicU64,
     pub drops: AtomicU64,
     /// Smoothed estimate of capture → speaker latency (µs), and its max.
     pub latency_us: AtomicU64,
@@ -223,6 +228,9 @@ impl Audio {
                     if short {
                         primed = false;
                         sh_out.underruns.fetch_add(1, Ordering::Relaxed);
+                        let t = crate::clock::now_ns();
+                        let _ = sh_out.first_underrun_ns.compare_exchange(0, t, Ordering::Relaxed, Ordering::Relaxed);
+                        sh_out.last_underrun_ns.store(t, Ordering::Relaxed);
                     }
                     drop(r);
                     // capture → callback, + queued samples, + callback → speaker
@@ -250,6 +258,7 @@ impl Audio {
                 None,
             )
             .context("open audio output")?;
+        shared.started_ns.store(crate::clock::now_ns(), Ordering::Relaxed);
         input_stream.play().context("start audio input")?;
         output_stream.play().context("start audio output")?;
 
@@ -271,11 +280,23 @@ impl Audio {
     fn summary_inner(&self) -> String {
         let s = &self.shared;
         format!(
-            "audio: {}; latency ≈ {:.1} ms (max {:.1}); {} underruns, {} trims; volume {:.0}%{}",
+            "audio: {}; latency ≈ {:.1} ms (max {:.1}); {} underruns{}, {} trims; volume {:.0}%{}",
             self.desc,
             s.latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
             s.latency_max_us.load(Ordering::Relaxed) as f64 / 1000.0,
             s.underruns.load(Ordering::Relaxed),
+            {
+                let (st, a, b) = (
+                    s.started_ns.load(Ordering::Relaxed),
+                    s.first_underrun_ns.load(Ordering::Relaxed),
+                    s.last_underrun_ns.load(Ordering::Relaxed),
+                );
+                if a == 0 {
+                    String::new()
+                } else {
+                    format!(" (first {:.2} s, last {:.2} s after start)", (a - st) as f64 / 1e9, (b - st) as f64 / 1e9)
+                }
+            },
             s.drops.load(Ordering::Relaxed),
             s.volume() * 100.0,
             if s.muted() { " (muted)" } else { "" }

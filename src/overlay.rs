@@ -32,6 +32,8 @@ pub enum MenuAction {
     ToggleMenuBar,
     /// true = force A/V sync, false = prioritize low latency.
     SetAvSync(bool),
+    /// Audio frames per cycle (Audio ▸ Audio buffer).
+    SetAudioQuantum(u32),
     CenterWindow,
     TogglePerf,
     SetVideoDevice(String),
@@ -144,6 +146,7 @@ pub struct MenuInfo {
     pub menu_bar_setting: bool,
     /// A/V mode setting: force sync (true) or prioritize low latency.
     pub av_sync: bool,
+    pub audio_quantum: u32,
     /// Name of the main display (KDE's primary output), for labels.
     pub main_display: Option<String>,
 }
@@ -727,6 +730,17 @@ impl Menus<'_> {
             .clicked()
         {
             self.act(ui, MenuAction::SetAvSync(true));
+        }
+        ui.separator();
+        ui.label(egui::RichText::new("Audio buffer").weak());
+        for (q, label, tip) in [
+            (256, "Standard  (5.3 ms)", "Most robust against crackles."),
+            (128, "Low  (2.7 ms)", "About 13 ms less audio delay than Standard. Default."),
+            (64, "Lowest  (1.3 ms, may crackle)", "Another ~7 ms less, but expect occasional crackles."),
+        ] {
+            if ui.add(egui::Button::selectable(self.info.audio_quantum == q, label)).on_hover_text(tip).clicked() {
+                self.act(ui, MenuAction::SetAudioQuantum(q));
+            }
         }
         ui.separator();
         ui.menu_button("Input", |ui| {
