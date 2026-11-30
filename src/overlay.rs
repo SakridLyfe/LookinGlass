@@ -30,10 +30,26 @@ pub enum MenuAction {
     SetVolume(f32),
     SetLaunchMode(LaunchMode),
     CenterWindow,
+    TogglePerf,
     ToggleMute,
     RestartCapture,
     PrintStats,
     Quit,
+}
+
+/// Live data for the performance overlay (oldest sample first).
+#[derive(Default)]
+pub struct PerfData {
+    /// Capture timestamp → on screen, per frame (ms).
+    pub latency: Vec<f32>,
+    /// Dequeue → present submitted, per frame (ms): LookinGlass's own share.
+    pub app: Vec<f32>,
+    /// Interval between consecutive frames on screen (ms).
+    pub interval: Vec<f32>,
+    /// Source frame period (ms), the reference line for intervals.
+    pub nominal: f32,
+    /// Label/value rows shown above the graphs.
+    pub rows: Vec<(String, String)>,
 }
 
 /// What LookinGlass does when it starts (Settings ▸ When LookinGlass opens).
@@ -91,6 +107,8 @@ pub struct MenuInfo {
     pub volume: Option<(f32, bool)>,
     pub audio_note: Option<String>,
     pub launch_mode: LaunchMode,
+    /// Some while the performance overlay is shown.
+    pub perf: Option<PerfData>,
     /// Name of the main display (KDE's primary output), for labels.
     pub main_display: Option<String>,
 }
@@ -129,6 +147,8 @@ pub struct Overlay {
     menu_open: bool,
     /// Volume bar shown (mouse recently moved); egui runs every frame then.
     bar_visible: bool,
+    /// Performance overlay shown: egui runs every frame then.
+    perf_visible: bool,
     /// Pointer is over the bar or dragging its slider: keep it up.
     pub bar_hovered: bool,
     /// Synthetic input queued by the test hook.
@@ -158,6 +178,7 @@ impl Overlay {
             dirty: false,
             menu_open: false,
             bar_visible: false,
+            perf_visible: false,
             bar_hovered: false,
             injected: Vec::new(),
             pending: None,
@@ -235,6 +256,13 @@ impl Overlay {
         (x - w / 2.0).abs() <= half_w && y >= h - BAR_BOTTOM as f64 - bar_h - 40.0
     }
 
+    pub fn set_perf_visible(&mut self, v: bool) {
+        if v != self.perf_visible {
+            self.perf_visible = v;
+            self.dirty = true;
+        }
+    }
+
     pub fn bar_visible(&self) -> bool {
         self.bar_visible
     }
@@ -245,12 +273,12 @@ impl Overlay {
 
     /// Does the next presented frame need an egui pass?
     pub fn wants_frame(&self) -> bool {
-        self.dirty || self.menu_open || self.bar_visible || self.pending.is_some()
+        self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.pending.is_some()
     }
 
     /// Run the UI (if needed) and return the actions picked this frame.
     pub fn run(&mut self, window: &Window, info: &MenuInfo) -> Vec<MenuAction> {
-        if !(self.dirty || self.menu_open || self.bar_visible) {
+        if !(self.dirty || self.menu_open || self.bar_visible || self.perf_visible) {
             return Vec::new();
         }
         self.dirty = false;
@@ -391,6 +419,13 @@ impl Overlay {
                         ui.label(egui::RichText::new(n).weak());
                     }
                 });
+                if ui
+                    .add(egui::Button::selectable(info.perf.is_some(), "Performance overlay      P"))
+                    .clicked()
+                {
+                    actions.push(MenuAction::TogglePerf);
+                    ui.close();
+                }
                 ui.menu_button("Settings", |ui| {
                     ui.set_min_width(280.0);
                     ui.label(egui::RichText::new("When LookinGlass opens").weak());
@@ -422,6 +457,9 @@ impl Overlay {
                 }
             });
             open = bg.context_menu_opened();
+            if let Some(perf) = &info.perf {
+                perf_panel(ui, perf);
+            }
             if self.bar_visible {
                 log::trace!("drawing volume bar ({:?})", info.volume);
                 if let Some((vol, muted)) = info.volume {
@@ -563,4 +601,72 @@ fn speaker_icon(ui: &mut egui::Ui, vol: f32, muted: bool) -> egui::Response {
         }
     }
     resp
+}
+
+// ------------------------------------------------------------ perf overlay
+
+/// Top-left panel: key numbers plus three rolling graphs.
+fn perf_panel(ui: &mut egui::Ui, d: &PerfData) {
+    let screen = ui.max_rect();
+    let rect = egui::Rect::from_min_size(screen.min + egui::vec2(14.0, 14.0), egui::vec2(340.0, 420.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    egui::Frame::new()
+        .fill(egui::Color32::from_black_alpha(200))
+        .corner_radius(10.0)
+        .inner_margin(egui::Margin::same(12))
+        .show(&mut child, |ui| {
+            ui.set_width(316.0);
+            ui.label(egui::RichText::new("Performance").strong());
+            ui.add_space(4.0);
+            egui::Grid::new("perf-rows").num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+                for (k, v) in &d.rows {
+                    ui.label(egui::RichText::new(k).small().color(egui::Color32::from_gray(170)));
+                    ui.label(egui::RichText::new(v).monospace().size(10.5));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(6.0);
+            let green = egui::Color32::from_rgb(74, 222, 128);
+            let blue = egui::Color32::from_rgb(96, 165, 250);
+            let amber = egui::Color32::from_rgb(251, 191, 36);
+            let lat_max = d.latency.iter().fold(4.0f32, |m, v| m.max(*v)) * 1.5;
+            graph(ui, "Capture to screen (ms)", &[(&d.latency, green), (&d.app, blue)], 0.0, lat_max, None);
+            ui.label(
+                egui::RichText::new("green: capture to screen   blue: LookinGlass's own share")
+                    .small()
+                    .color(egui::Color32::from_gray(150)),
+            );
+            ui.add_space(4.0);
+            let n = d.nominal.max(1.0);
+            graph(ui, "Frame interval on screen (ms)", &[(&d.interval, amber)], n - 8.0, n + 8.0, Some(n));
+        });
+}
+
+/// One rolling line graph with an optional reference line and min/max labels.
+fn graph(ui: &mut egui::Ui, title: &str, series: &[(&Vec<f32>, egui::Color32)], y0: f32, y1: f32, reference: Option<f32>) {
+    ui.label(egui::RichText::new(title).small());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(316.0, 64.0), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, egui::Color32::from_white_alpha(10));
+    let span = (y1 - y0).max(0.001);
+    let y_of = |v: f32| rect.bottom() - ((v - y0) / span).clamp(0.0, 1.0) * rect.height();
+    if let Some(r) = reference {
+        let y = y_of(r);
+        p.line_segment([egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)], egui::Stroke::new(1.0, egui::Color32::from_white_alpha(60)));
+    }
+    let max_len = series.iter().map(|(s, _)| s.len()).max().unwrap_or(0).max(2);
+    for (s, color) in series {
+        if s.len() < 2 {
+            continue;
+        }
+        let dx = rect.width() / (max_len - 1) as f32;
+        let off = max_len - s.len();
+        let pts: Vec<egui::Pos2> =
+            s.iter().enumerate().map(|(i, v)| egui::pos2(rect.left() + (i + off) as f32 * dx, y_of(*v))).collect();
+        p.add(egui::Shape::line(pts, egui::Stroke::new(1.4, *color)));
+    }
+    let font = egui::FontId::monospace(9.0);
+    let dim = egui::Color32::from_gray(150);
+    p.text(rect.left_top() + egui::vec2(3.0, 2.0), egui::Align2::LEFT_TOP, format!("{y1:.1}"), font.clone(), dim);
+    p.text(rect.left_bottom() + egui::vec2(3.0, -2.0), egui::Align2::LEFT_BOTTOM, format!("{y0:.1}"), font, dim);
 }

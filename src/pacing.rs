@@ -84,7 +84,18 @@ impl Pacer {
             && self.on_grid.iter().filter(|&&g| !g).count() * 20 < self.on_grid.len()
     }
 
-    fn vrr_like(&self) -> bool {
+    /// Short state for the performance overlay.
+    pub fn mode_str(&self) -> &'static str {
+        if self.vrr_like() {
+            "VRR"
+        } else if self.fixed_grid() {
+            if self.enabled { "fixed refresh, paced" } else { "fixed refresh" }
+        } else {
+            "measuring…"
+        }
+    }
+
+    pub fn vrr_like(&self) -> bool {
         self.on_grid.len() >= GRID_WINDOW / 2 && !self.fixed_grid()
     }
 

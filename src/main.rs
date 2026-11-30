@@ -51,7 +51,7 @@ lookinglass [options]
 right-click: menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
 audio: mouse wheel or Up/Down = volume, M = mute (volume bar: hover the bottom centre)
 recording (right-click > Recording): Alt+F9 start/stop recording, Alt+F10 save replay
-keys: C centre window, F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
+keys: P performance overlay, C centre window, F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
 
 struct Args {
     device: String,
@@ -214,6 +214,82 @@ impl App {
         m
     }
 
+    /// Rolling numbers and series for the performance overlay (last ~5 s).
+    fn perf_data(&self) -> overlay::PerfData {
+        const WINDOW: usize = 300;
+        let recs = &self.stats.records;
+        let r = &recs[recs.len().saturating_sub(WINDOW)..];
+        let ms = |ns: i64| ns as f32 / 1e6;
+        let latency: Vec<f32> = r.iter().filter_map(|x| x.t_shown.map(|t| ms(t as i64 - x.t_capture as i64))).collect();
+        let app: Vec<f32> = r
+            .iter()
+            .filter(|x| x.t_shown.is_some())
+            .map(|x| ms(x.t_present as i64 - x.t_dequeue as i64 - x.held_ns as i64))
+            .collect();
+        let interval: Vec<f32> = r
+            .windows(2)
+            .filter(|w| w[0].generation == w[1].generation && w[1].sequence == w[0].sequence.wrapping_add(1))
+            .filter_map(|w| Some(ms(w[1].t_shown? as i64 - w[0].t_shown? as i64)))
+            .collect();
+        let pct = |v: &[f32], q: f32| -> f32 {
+            if v.is_empty() {
+                return f32::NAN;
+            }
+            let mut s = v.to_vec();
+            s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            s[((s.len() - 1) as f32 * q).round() as usize]
+        };
+        let nominal = self.last_format.filter(|f| f.rate_mhz > 0).map_or(16.667, |f| 1e6 / f.rate_mhz as f32);
+        let now = now_ns();
+        let fps = recs.iter().rev().take_while(|x| now.saturating_sub(x.t_present) < 1_000_000_000).count();
+        let mean = if interval.is_empty() { 0.0 } else { interval.iter().sum::<f32>() / interval.len() as f32 };
+        let sd = (interval.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / interval.len().max(1) as f32).sqrt();
+        let off = interval.iter().filter(|v| (*v - nominal).abs() > 2.0).count();
+        let c = &self.mailbox.counters;
+        let mut rows = vec![
+            (
+                "Source".to_string(),
+                self.last_format
+                    .map(|f| format!("{}x{} {} @ {:.2} Hz", f.width, f.height, f.pixel.name(), f.rate_mhz as f64 / 1000.0))
+                    .unwrap_or_else(|| "-".into()),
+            ),
+            (
+                "Display".to_string(),
+                format!(
+                    "{fps} fps · {}{}",
+                    self.pacer.mode_str(),
+                    self.window().is_some_and(|w| w.fullscreen().is_some()).then_some(" · fullscreen").unwrap_or("")
+                ),
+            ),
+            (
+                "Capture to screen".to_string(),
+                format!("p50 {:.2} · p99 {:.2} ms", pct(&latency, 0.5), pct(&latency, 0.99)),
+            ),
+            ("LookinGlass share".to_string(), format!("p50 {:.2} · p99 {:.2} ms", pct(&app, 0.5), pct(&app, 0.99))),
+            ("Frame pacing".to_string(), format!("sd {sd:.2} ms · {off} off-beat / {}", interval.len())),
+            (
+                "Dropped".to_string(),
+                format!(
+                    "{} superseded · {} gaps",
+                    c.superseded.load(Ordering::Relaxed),
+                    c.seq_gaps.load(Ordering::Relaxed)
+                ),
+            ),
+        ];
+        rows.push((
+            "Audio".to_string(),
+            match &self.audio {
+                Some(a) => format!(
+                    "~{:.0} ms · {} underruns",
+                    a.shared.latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
+                    a.shared.underruns.load(Ordering::Relaxed)
+                ),
+                None => "off".into(),
+            },
+        ));
+        overlay::PerfData { latency, app, interval, nominal, rows }
+    }
+
     fn launch_mode(&self) -> overlay::LaunchMode {
         self.settings
             .get::<String>("launch_mode")
@@ -351,6 +427,7 @@ impl App {
             format_note: self.mailbox.format_note.lock().unwrap().clone(),
             volume: self.audio.as_ref().map(|a| (a.shared.volume(), a.shared.muted())),
             launch_mode: self.launch_mode(),
+            perf: self.settings.get::<bool>("perf_overlay").unwrap_or(false).then(|| self.perf_data()),
             main_display: main_display_name(),
             audio_note: self.audio_note.clone(),
         };
@@ -397,6 +474,14 @@ impl App {
             }
             SetVolume(v) => self.set_volume(v),
             CenterWindow => self.center_window(),
+            TogglePerf => {
+                let on = !self.settings.get::<bool>("perf_overlay").unwrap_or(false);
+                self.settings.set("perf_overlay", on);
+                self.settings.save();
+                if let Some(o) = self.overlay.as_mut() {
+                    o.set_perf_visible(on);
+                }
+            }
             SetLaunchMode(m) => {
                 self.settings.set("launch_mode", m.as_str());
                 self.settings.save();
@@ -560,6 +645,9 @@ impl App {
         }
         let r = render::Renderer::new(&self.instance, window.clone(), self.args.present, self.args.latency)?;
         self.overlay = Some(overlay::Overlay::new(&window, r.device(), r.surface_format()));
+        if self.settings.get::<bool>("perf_overlay").unwrap_or(false) {
+            self.overlay.as_mut().unwrap().set_perf_visible(true);
+        }
         self.renderer = Some(r);
         self.last_cursor_move_ns = now_ns();
 
@@ -875,6 +963,7 @@ impl ApplicationHandler<UserEvent> for App {
                     Key::Character("q") => el.exit(),
                     Key::Character("m") => self.apply(el, overlay::MenuAction::ToggleMute),
                     Key::Character("c") => self.center_window(),
+                    Key::Character("p") => self.apply(el, overlay::MenuAction::TogglePerf),
                     Key::Named(NamedKey::ArrowUp) => self.nudge_volume(0.05),
                     Key::Named(NamedKey::ArrowDown) => self.nudge_volume(-0.05),
                     Key::Character("r") => {

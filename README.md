@@ -71,6 +71,7 @@ Options (`--help`):
 | **Center window** | centre the picture (video area, not the frame) on the display it's on; also **C** | |
 | **Recording ▸** | | start/stop recording, instant replay on/off, save replay, open folder (see [Recording](#recording-linux)) |
 | **Card format ▸** | | BGR3 · full colour (4:4:4) or YUYV · recordable (4:2:2) |
+| **Performance overlay** | show/hide the live performance panel; also **P** (remembered) | |
 | **Settings ▸** | | *When LookinGlass opens*: Remember last display, mode and size · Fullscreen on main display · Windowed on main display |
 | Restart capture | | |
 | Print stats to log | | |
@@ -79,6 +80,22 @@ Options (`--help`):
 - Content sizes set the video area (not the window frame) to exactly that
   many pixels, using the source's aspect ratio. The entry matching the source
   is marked *(source, 1:1)*, and the current size is highlighted.
+- **Performance overlay** (P). A top-left panel covering the last ~5 s.
+  - Numbers:
+    - source format, display fps and mode (VRR / fixed refresh, paced)
+    - capture → screen latency, p50/p99
+    - LookinGlass's own share (dequeue → present)
+    - frame-pacing sd and off-beat frames
+    - dropped frames
+    - audio latency and underruns
+  - Graphs:
+    - capture → screen per frame, with LookinGlass's share underneath
+    - on-screen frame interval against the source period
+  - Cost: ~0.1 ms per frame while shown (measured: 0.69 vs 0.60 ms p50,
+    no judder), nothing when hidden.
+  - It measures everything from the capture card onward. Controller → console
+    latency happens inside the Switch and can't be seen from the PC; that
+    needs a camera or light sensor.
 - **Centred windows.** Whenever LookinGlass opens a window, leaves
   fullscreen or changes the content size, it centres the window on its
   display. Centring is content-first: the video area sits in the middle and
@@ -104,7 +121,7 @@ Options (`--help`):
 - The menu is drawn with egui on the same GPU. It costs nothing while closed,
   and about 0.1 ms per frame while open.
 
-Keys: **C** centre window, **F11**/**F** toggle fullscreen, **Esc** leave fullscreen, **Q** quit,
+Keys: **P** performance overlay, **C** centre window, **F11**/**F** toggle fullscreen, **Esc** leave fullscreen, **Q** quit,
 **R** restart capture, **S** print stats so far.
 
 `LOOKINGLASS_BUFFERS=N` changes the V4L2 buffer count (default 4).
