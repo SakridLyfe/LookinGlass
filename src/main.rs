@@ -167,6 +167,9 @@ struct App {
     feedback: Option<feedback::PresentFeedback>,
     feedback_desc: String,
     pacer: pacing::Pacer,
+    /// Snap the window to the picture's aspect at this time (debounced after
+    /// resizes so a user's drag isn't fought mid-way).
+    snap_at: Option<u64>,
     /// Frames waiting to be presented (A/V sync mode holds ~3 here).
     queue: std::collections::VecDeque<Queued>,
     /// Current A/V sync presentation delay after capture (ns).
@@ -536,6 +539,42 @@ impl App {
         }
         self.sync_menu_bar();
         log::info!("menu bar {}", if on { "on" } else { "off" });
+    }
+
+    /// Window size whose picture area matches the source aspect exactly, for
+    /// window width `w` (plus the menu bar when it's shown). If that would
+    /// not fit the display, fit the height instead.
+    fn aspect_size(&self, w: u32) -> Option<PhysicalSize<u32>> {
+        let f = self.last_format?;
+        let win = self.window()?;
+        let bar = if self.menu_bar_shown() { self.menu_bar_px() } else { 0 };
+        let pic_h = |w: u32| ((w as u64 * f.height as u64 + f.width as u64 / 2) / f.width as u64) as u32;
+        let mut size = PhysicalSize::new(w, pic_h(w) + bar);
+        if let Some(m) = win.current_monitor() {
+            let max_h = m.size().height.saturating_sub(80);
+            if size.height > max_h && max_h > bar {
+                let ph = max_h - bar;
+                let w2 = ((ph as u64 * f.width as u64 + f.height as u64 / 2) / f.height as u64) as u32;
+                size = PhysicalSize::new(w2, ph + bar);
+            }
+        }
+        Some(size)
+    }
+
+    /// Make the window's picture area match the source aspect (no black
+    /// bars). Skipped when maximized, since the compositor owns that size.
+    fn snap_to_aspect(&mut self) {
+        let Some(w) = self.window() else { return };
+        if w.fullscreen().is_some() || w.is_maximized() {
+            return;
+        }
+        let cur = w.inner_size();
+        let Some(want) = self.aspect_size(cur.width) else { return };
+        if cur.width.abs_diff(want.width) > 1 || cur.height.abs_diff(want.height) > 1 {
+            log::info!("snapping window {}x{} -> {}x{} to the picture's aspect", cur.width, cur.height, want.width, want.height);
+            self.pending_size = Some(want);
+            self.request_size(want);
+        }
     }
 
     fn launch_mode(&self) -> overlay::LaunchMode {
@@ -1252,6 +1291,9 @@ impl ApplicationHandler<UserEvent> for App {
                         self.pacer_state = Some(state);
                         self.pacer.reset();
                     }
+                    if r.window.fullscreen().is_none() {
+                        self.snap_at = Some(now_ns() + 300_000_000);
+                    }
                     if r.window.fullscreen().is_none() && self.pending_fullscreen.is_some() {
                         self.finish_fullscreen_move();
                     } else if r.window.fullscreen().is_none() {
@@ -1488,6 +1530,10 @@ impl ApplicationHandler<UserEvent> for App {
                 self.cursor_hidden = true;
             }
         }
+        if self.snap_at.is_some_and(|t| now_ns() >= t) {
+            self.snap_at = None;
+            self.snap_to_aspect();
+        }
         self.present_due();
         let mut wait = std::time::Duration::from_millis(
             if self.test_input.is_empty() && self.test_actions.is_empty() { 250 } else { 20 },
@@ -1511,10 +1557,14 @@ impl ApplicationHandler<UserEvent> for App {
                 self.settings.set("last_monitor", name);
             }
             if let Some(sz) = self.windowed_size {
-                // Save the picture size (without the menu bar's rows).
-                let bar = if self.menu_bar_setting() { self.menu_bar_px() } else { 0 };
+                // Save the picture size: the width, and the height that
+                // matches the source aspect (never the bar or any slack).
+                let h = match self.last_format {
+                    Some(f) => ((sz.width as u64 * f.height as u64 + f.width as u64 / 2) / f.width as u64) as u32,
+                    None => sz.height.saturating_sub(if self.menu_bar_setting() { self.menu_bar_px() } else { 0 }),
+                };
                 self.settings.set("last_window_w", sz.width);
-                self.settings.set("last_window_h", sz.height.saturating_sub(bar));
+                self.settings.set("last_window_h", h);
             }
             self.settings_dirty_ns = Some(0);
         }
@@ -1654,6 +1704,7 @@ fn main() -> Result<()> {
         pacer_state: None,
         alt_alone: false,
         queue: Default::default(),
+        snap_at: None,
         sync_delay_ns: 0,
         start_rec_after: None,
         stats: stats::Stats::default(),

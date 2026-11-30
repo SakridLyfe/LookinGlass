@@ -125,6 +125,13 @@ fullscreen.
   - It measures everything from the capture card onward. Controller → console
     latency happens inside the Switch and can't be seen from the PC; that
     needs a camera or light sensor.
+- **No black bars in windowed mode.** Wayland doesn't let apps lock a
+  window's aspect ratio. So after any windowed resize settles (a drag, a
+  restore, a toggle, a launch at an old size), LookinGlass sets the height
+  so the picture area matches the source exactly (16:9 for 1440p), plus the
+  menu bar if shown. It keeps your width, or fits the display's height if
+  that would be too tall. Maximized windows are left alone. The saved
+  window size is always width × aspect-correct height.
 - **Centred windows.** Whenever LookinGlass opens a window, leaves
   fullscreen or changes the content size, it centres the window on its
   display. Centring is content-first: the video area sits in the middle and
