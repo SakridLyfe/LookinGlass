@@ -72,9 +72,9 @@ fullscreen.
 | group | contents |
 |---|---|
 | *(right-click, top)* | **Fullscreen ▸** (click: this display · hover: pick a display) · **Windowed ▸** (click: previous size · hover: 480p · SD … 2160p · 4K UHD content sizes) · **Center window** (C) |
-| **View** | the three window commands above (menu bar) · **Performance overlay** (P) · **HDR output** · **Menu bar** (Alt) |
+| **View** | the three window commands above (menu bar) · **Scaling ▸** (Smooth · Sharp: FSR 1 + sharpness · Pixel) · **Performance overlay** (P) · **HDR output** · **Menu bar** (Alt) |
 | **Audio** | **Mute** (M) · **Volume** slider · **Prioritize low latency** / **Force A/V sync** · **Audio buffer** (Standard 5.3 ms · Low 2.7 ms · Lowest 1.3 ms) · **Input ▸** (capture card's audio, automatic · other inputs · no audio) · **Output ▸** (system default · devices) |
-| **Capture** | **Video input ▸** · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) · **Print stats to log** (S) |
+| **Capture** | **Input profile ▸** (pick / add / remove per-device profiles) · **Video input ▸** · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) · **Print stats to log** (S) |
 | **Record** | start/stop recording (Alt+F9) · instant replay on/off · save replay (Alt+F10) · open recordings folder. The title shows a red timer while recording. |
 | **Settings** | *When LookinGlass opens*: remember last display, mode and size · fullscreen on main display · windowed on main display |
 | *(right-click, bottom)* | **Quit** (Q) |
@@ -364,6 +364,43 @@ window closes.
   (`/etc/modprobe.d/sc0710-audio.conf`) keeps the card's audio running
   independently of video. That fixed a looping-audio artefact with the old
   loopback, and it's harmless with in-app audio.
+
+## Scaling
+
+**View ▸ Scaling** (per input profile):
+
+| mode | what | when |
+|---|---|---|
+| Smooth (default) | bilinear; exact 1:1 copy when the window matches | soft, no artefacts |
+| **Sharp: FSR 1** | AMD FidelityFX Super Resolution 1, written in WGSL from the published algorithm. EASU (edge-adaptive 12-tap upscale, de-ringed) + RCAS (contrast-adaptive sharpening, Sharpness slider) | enlarging, e.g. 1440p on the 4K DP-6 |
+| Pixel | nearest neighbour | retro / pixel-art sources |
+
+- FSR works on a single frame, so it needs no motion vectors. It runs only
+  when the picture is enlarged; at 1:1 or when shrinking it falls back to
+  the normal path. The overlay's *Scaling* row says which is in effect.
+- Cost on an RTX 5080 (1440p → 4K): about **+0.2 ms** capture → screen
+  (1.45 → 1.67 ms median), no change in smoothness.
+- Visibly crisper edges than bilinear on the same frozen frame, with no
+  visible ringing.
+- DLSS, FSR 2/3 and XeSS need the game's motion vectors and depth, which a
+  video feed doesn't have. Possible later additions: RetroArch shaders via
+  librashader (its wgpu runtime matches LookinGlass's wgpu 30), and AI video
+  upscaling (NVIDIA RTX Video SDK on Windows, Maxine on Linux).
+
+## Input profiles
+
+Several devices behind an HDMI switch can each have their own settings:
+**Capture ▸ Input profile**. Pick one, or type a name (e.g. "PS5") and press
+Add.
+- **Per profile:** scaling and sharpness, HDR output, A/V mode, audio
+  buffer.
+- **Default** keeps the plain settings; a new profile starts from Default's
+  values until you change something.
+- The active profile is shown in the window title, the menu and the
+  performance overlay.
+- The card's driver doesn't read HDMI source-identification InfoFrames, so
+  LookinGlass can't tell which device is active. You pick the profile when
+  you switch inputs.
 
 ## HDR from the console
 

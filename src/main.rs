@@ -173,6 +173,10 @@ struct App {
     driver_hdr: hdrmode::DriverHdr,
     /// Why HDR output isn't happening, for the menu.
     hdr_note: Option<String>,
+    /// LOOKINGLASS_TEST_FREEZE_AT=secs: keep showing the frame uploaded at
+    /// that time (for comparing scaling modes on an identical picture).
+    freeze_at: Option<f64>,
+    last_slot: usize,
     /// Snap the window to the picture's aspect at this time (debounced after
     /// resizes so a user's drag isn't fought mid-way).
     snap_at: Option<u64>,
@@ -371,7 +375,7 @@ impl App {
             log::error!("capture thread: {e:#}");
         }
         if let Some(w) = self.window() {
-            w.set_title(&format!("LookinGlass — {}", self.device));
+            w.set_title(&self.title());
         }
         #[cfg(target_os = "linux")]
         {
@@ -471,6 +475,16 @@ impl App {
         let audio_ok: Vec<f32> = audio.iter().copied().filter(|v| v.is_finite()).collect();
         let sync_ms = (!audio_ok.is_empty() && !latency.is_empty())
             .then(|| pct(&audio_ok, 0.5) - pct(&latency, 0.5));
+        rows.push(("Profile".to_string(), self.profile()));
+        rows.push((
+            "Scaling".to_string(),
+            match (self.upscaler(), self.renderer.as_ref().is_some_and(|r| r.fsr_active())) {
+                (render::Upscaler::Fsr, true) => format!("FSR 1 (sharpness {:.0}%)", (1.0 - self.sharpness() / 2.0) * 100.0),
+                (render::Upscaler::Fsr, false) => "FSR 1 (idle: not enlarging)".to_string(),
+                (render::Upscaler::Smooth, _) => "smooth".to_string(),
+                (render::Upscaler::Pixel, _) => "pixel".to_string(),
+            },
+        ));
         rows.push((
             "Output".to_string(),
             match (self.renderer.as_ref().is_some_and(|r| r.hdr_out()), self.last_format.is_some_and(|f| f.hdr)) {
@@ -504,11 +518,73 @@ impl App {
     /// Audio frames per cycle: command line, else Audio ▸ Audio buffer,
     /// else 128 (2.7 ms; 0 underruns in 2×60 s, 1 in 90 s here).
     fn audio_quantum(&self) -> u32 {
-        self.args.audio_quantum.or_else(|| self.settings.get("audio_quantum")).unwrap_or(128)
+        self.args.audio_quantum.or_else(|| self.pget("audio_quantum")).unwrap_or(128)
+    }
+
+    /// Active input profile ("Default" uses the plain setting keys).
+    fn profile(&self) -> String {
+        self.settings.get::<String>("profile").filter(|p| !p.is_empty()).unwrap_or_else(|| "Default".into())
+    }
+
+    fn profiles(&self) -> Vec<String> {
+        let mut v = vec!["Default".to_string()];
+        if let Some(list) = self.settings.get::<String>("profiles") {
+            v.extend(list.split('|').map(str::trim).filter(|p| !p.is_empty() && *p != "Default").map(String::from));
+        }
+        v
+    }
+
+    /// A per-profile setting: the profile's own value, else Default's.
+    fn pget<T: std::str::FromStr>(&self, key: &str) -> Option<T> {
+        let p = self.profile();
+        if p != "Default" {
+            if let Some(v) = self.settings.get(&format!("p:{p}:{key}")) {
+                return Some(v);
+            }
+        }
+        self.settings.get(key)
+    }
+
+    fn pset(&mut self, key: &str, value: impl ToString) {
+        let p = self.profile();
+        let k = if p == "Default" { key.to_string() } else { format!("p:{p}:{key}") };
+        self.settings.set(&k, value);
+        self.settings.save();
+    }
+
+    /// Switch input profile and apply everything it changes.
+    fn set_profile(&mut self, name: &str) {
+        let before_q = self.audio_quantum();
+        self.settings.set("profile", name);
+        self.settings.save();
+        log::info!("input profile: {name}");
+        self.apply_driver_hdr();
+        self.sync_hdr_output();
+        if self.audio_quantum() != before_q {
+            self.start_audio();
+        }
+        self.sync_delay_ns = 0;
+        if let Some(w) = self.window() {
+            w.set_title(&self.title());
+        }
+    }
+
+    fn title(&self) -> String {
+        let p = self.profile();
+        if p == "Default" { format!("LookinGlass — {}", self.device) } else { format!("LookinGlass — {p}") }
+    }
+
+    fn upscaler(&self) -> render::Upscaler {
+        self.pget::<String>("upscaler").and_then(|v| render::Upscaler::parse(&v)).unwrap_or(render::Upscaler::Smooth)
+    }
+
+    /// RCAS sharpening in stops (0 = strongest, 2 = gentle); AMD default 0.2.
+    fn sharpness(&self) -> f32 {
+        self.pget::<f32>("sharpness").unwrap_or(0.2)
     }
 
     fn hdr_setting(&self) -> bool {
-        self.settings.get::<bool>("hdr_output").unwrap_or(true)
+        self.pget::<bool>("hdr_output").unwrap_or(true)
     }
 
     /// Put the card in the mode the HDR setting needs: HDR10 passthrough
@@ -764,6 +840,10 @@ impl App {
     fn run_overlay(&mut self, el: &ActiveEventLoop) {
         self.sync_menu_bar();
         self.sync_hdr_output();
+        let (up, sharp) = (self.upscaler(), self.sharpness());
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_upscaler(up, sharp);
+        }
         let Some(w) = self.window() else { return };
         if !self.overlay.as_ref().is_some_and(|o| o.wants_frame()) {
             return;
@@ -785,7 +865,11 @@ impl App {
             hdr_setting: self.hdr_setting(),
             hdr_active: self.renderer.as_ref().is_some_and(|r| r.hdr_out()),
             hdr_note: self.hdr_note.clone(),
-            av_sync: self.settings.get::<String>("av_mode").as_deref() == Some("sync"),
+            av_sync: self.pget::<String>("av_mode").as_deref() == Some("sync"),
+            upscaler: self.upscaler(),
+            sharpness: self.sharpness(),
+            profile: self.profile(),
+            profiles: self.profiles(),
             audio_quantum: self.audio_quantum(),
             menu_bar_setting: self.menu_bar_setting(),
             main_display: main_display_name(),
@@ -837,22 +921,44 @@ impl App {
             SetVolume(v) => self.set_volume(v),
             CenterWindow => self.center_window(),
             ToggleMenuBar => self.toggle_menu_bar(),
+            SetUpscaler(u) => self.pset("upscaler", u.as_str()),
+            SetSharpness(stops) => {
+                self.pset("sharpness", format!("{:.2}", stops.clamp(0.0, 2.0)));
+            }
+            SelectProfile(name) => self.set_profile(&name),
+            AddProfile(name) => {
+                let name = name.trim().replace(['|', '=', ':'], " ");
+                if !name.is_empty() && !self.profiles().contains(&name) {
+                    let mut list: Vec<String> = self.profiles().into_iter().skip(1).collect();
+                    list.push(name.clone());
+                    self.settings.set("profiles", list.join("|"));
+                    self.settings.save();
+                }
+                if !name.is_empty() {
+                    self.set_profile(&name);
+                }
+            }
+            RemoveProfile => {
+                let cur = self.profile();
+                if cur != "Default" {
+                    let list: Vec<String> = self.profiles().into_iter().skip(1).filter(|p| *p != cur).collect();
+                    self.settings.set("profiles", list.join("|"));
+                    self.set_profile("Default");
+                }
+            }
             ToggleHdr => {
                 let on = !self.hdr_setting();
-                self.settings.set("hdr_output", on);
-                self.settings.save();
+                self.pset("hdr_output", on);
                 self.apply_driver_hdr();
                 self.sync_hdr_output();
             }
             SetAudioQuantum(q) => {
-                self.settings.set("audio_quantum", q);
-                self.settings.save();
+                self.pset("audio_quantum", q);
                 self.args.audio_quantum = None;
                 self.start_audio();
             }
             SetAvSync(on) => {
-                self.settings.set("av_mode", if on { "sync" } else { "latency" });
-                self.settings.save();
+                self.pset("av_mode", if on { "sync" } else { "latency" });
                 self.sync_delay_ns = 0;
                 log::info!("A/V mode: {}", if on { "force A/V sync" } else { "prioritize low latency" });
             }
@@ -975,7 +1081,7 @@ impl App {
     fn init(&mut self, el: &ActiveEventLoop) -> Result<()> {
         let fmt = self.source.as_ref().unwrap().current_format();
         let mut attrs = Window::default_attributes()
-            .with_title(format!("LookinGlass — {}", self.device))
+            .with_title(self.title())
             .with_inner_size(PhysicalSize::new(fmt.width, fmt.height));
         #[cfg(target_os = "linux")]
         {
@@ -1128,7 +1234,9 @@ impl App {
         // Upload now (the V4L2 buffer goes straight back to the driver) and
         // queue the frame for presentation: immediately in low-latency mode,
         // or once its audio has caught up in A/V sync mode.
-        let slot = r.upload(&frame, if sync { render::RING } else { 1 });
+        let frozen = self.freeze_at.is_some_and(|t| (t_take.saturating_sub(self.start_ns)) as f64 / 1e9 >= t);
+        let slot = if frozen { self.last_slot } else { r.upload(&frame, if sync { render::RING } else { 1 }) };
+        self.last_slot = slot;
         let due = if sync { frame.t_capture + self.update_sync_delay() } else { t_take };
         self.queue.push_back(Queued {
             slot,
@@ -1150,7 +1258,7 @@ impl App {
 
     /// A/V sync mode is on (and there is audio to sync to).
     fn av_sync(&self) -> bool {
-        self.audio.is_some() && self.settings.get::<String>("av_mode").as_deref() == Some("sync")
+        self.audio.is_some() && self.pget::<String>("av_mode").as_deref() == Some("sync")
     }
 
     /// How long after capture a frame should be presented so it reaches the
@@ -1571,6 +1679,13 @@ impl ApplicationHandler<UserEvent> for App {
                     "windowed_restore" => WindowedRestore,
                     "fullscreen" => FullscreenCurrent,
                     "center" => CenterWindow,
+                    n if n.starts_with("profile_add:") => AddProfile(n["profile_add:".len()..].to_string()),
+                    n if n.starts_with("profile:") => SelectProfile(n["profile:".len()..].to_string()),
+                    "upscaler_fsr" => SetUpscaler(render::Upscaler::Fsr),
+                    n if n.starts_with("upscaler:") => {
+                        self.settings.set("upscaler", &n["upscaler:".len()..]);
+                        continue;
+                    }
                     "menubar" => ToggleMenuBar,
                     "audio_off" => AudioOff,
                     "audio_auto" => SetAudioInput(None),
@@ -1782,6 +1897,8 @@ fn main() -> Result<()> {
         alt_alone: false,
         queue: Default::default(),
         snap_at: None,
+        freeze_at: std::env::var("LOOKINGLASS_TEST_FREEZE_AT").ok().and_then(|v| v.parse().ok()),
+        last_slot: 0,
         #[cfg(target_os = "linux")]
         driver_hdr: hdrmode::DriverHdr::new(),
         hdr_note: None,

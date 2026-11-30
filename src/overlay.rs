@@ -31,6 +31,12 @@ pub enum MenuAction {
     SetLaunchMode(LaunchMode),
     ToggleMenuBar,
     ToggleHdr,
+    SetUpscaler(crate::render::Upscaler),
+    /// RCAS sharpening in stops (0 = strongest).
+    SetSharpness(f32),
+    SelectProfile(String),
+    AddProfile(String),
+    RemoveProfile,
     /// true = force A/V sync, false = prioritize low latency.
     SetAvSync(bool),
     /// Audio frames per cycle (Audio ▸ Audio buffer).
@@ -151,6 +157,10 @@ pub struct MenuInfo {
     /// A/V mode setting: force sync (true) or prioritize low latency.
     pub av_sync: bool,
     pub audio_quantum: u32,
+    pub upscaler: crate::render::Upscaler,
+    pub sharpness: f32,
+    pub profile: String,
+    pub profiles: Vec<String>,
     /// Name of the main display (KDE's primary output), for labels.
     pub main_display: Option<String>,
 }
@@ -555,6 +565,9 @@ fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
         .corner_radius(10.0)
         .inner_margin(egui::Margin::same(12))
         .show(&mut child, |ui| {
+            // Plain text: selectable labels would swallow the right-click
+            // that opens the menu.
+            ui.style_mut().interaction.selectable_labels = false;
             ui.set_width(316.0);
             ui.label(egui::RichText::new("Performance").strong());
             ui.add_space(4.0);
@@ -679,6 +692,31 @@ impl Menus<'_> {
     /// Performance overlay, menu bar.
     fn view_extras(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(240.0);
+        ui.menu_button("Scaling", |ui| {
+            use crate::render::Upscaler::*;
+            ui.set_min_width(300.0);
+            for (u, label, tip) in [
+                (Smooth, "Smooth (bilinear)", "Soft, no sharpening."),
+                (Fsr, "Sharp: FSR 1", "AMD FidelityFX Super Resolution 1: edge-aware upscaling plus sharpening. Used when the picture is enlarged (e.g. 1440p on a 4K display); ~0.2 ms."),
+                (Pixel, "Pixel (nearest neighbour)", "Crisp square pixels for retro / pixel-art sources."),
+            ] {
+                if ui.add(egui::Button::selectable(self.info.upscaler == u, label)).on_hover_text(tip).clicked() {
+                    self.act(ui, MenuAction::SetUpscaler(u));
+                }
+            }
+            if self.info.upscaler == Fsr {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Sharpness");
+                    // 0 stops = 100 %, 2 stops = 0 %.
+                    let mut pct = (1.0 - self.info.sharpness / 2.0) * 100.0;
+                    if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).show_value(false)).changed() {
+                        self.actions.push(MenuAction::SetSharpness((1.0 - pct / 100.0) * 2.0));
+                    }
+                    ui.label(egui::RichText::new(format!("{pct:>3.0}%")).monospace());
+                });
+            }
+        });
         if ui.add(egui::Button::selectable(self.info.perf.is_some(), "Performance overlay      P")).clicked() {
             self.act(ui, MenuAction::TogglePerf);
         }
@@ -795,6 +833,32 @@ impl Menus<'_> {
         ui.set_min_width(240.0);
         let info = self.info;
         let d = &info.devices;
+        ui.menu_button(format!("Input profile: {}", info.profile), |ui| {
+            ui.set_min_width(280.0);
+            ui.label(egui::RichText::new("Settings that follow the profile: scaling, HDR output, A/V mode, audio buffer").weak().small());
+            for p in &info.profiles {
+                if ui.add(egui::Button::selectable(*p == info.profile, p)).clicked() && *p != info.profile {
+                    self.act(ui, MenuAction::SelectProfile(p.clone()));
+                }
+            }
+            ui.separator();
+            let id = egui::Id::unique("new-profile-name");
+            let mut name: String = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("New profile (e.g. PS5)").desired_width(170.0));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (ui.button("Add").clicked() || enter) && !name.trim().is_empty() {
+                    self.actions.push(MenuAction::AddProfile(name.clone()));
+                    name.clear();
+                    ui.close();
+                }
+            });
+            ui.data_mut(|d| d.insert_temp(id, name));
+            if info.profile != "Default" && ui.button(format!("Remove \"{}\"", info.profile)).clicked() {
+                self.act(ui, MenuAction::RemoveProfile);
+            }
+        });
+        ui.separator();
         ui.menu_button("Video input", |ui| {
             ui.set_min_width(300.0);
             if d.video.is_empty() {

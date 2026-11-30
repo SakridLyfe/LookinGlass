@@ -34,6 +34,35 @@ pub const RING: usize = 16;
 const INTER: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 /// egui renders into this (premultiplied, sRGB-encoded values).
 pub const UI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// How the picture is scaled to the window/display.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upscaler {
+    /// Bilinear (nearest when exactly 1:1).
+    Smooth,
+    /// FSR 1 (EASU + RCAS) when enlarging; bilinear otherwise.
+    Fsr,
+    /// Nearest neighbour (pixel art, retro consoles).
+    Pixel,
+}
+
+impl Upscaler {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Upscaler::Smooth => "smooth",
+            Upscaler::Fsr => "fsr",
+            Upscaler::Pixel => "pixel",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "smooth" => Upscaler::Smooth,
+            "fsr" => Upscaler::Fsr,
+            "pixel" => Upscaler::Pixel,
+            _ => return None,
+        })
+    }
+}
+
 /// SDR reference white on HDR output (ITU-R BT.2408).
 const SDR_WHITE_NITS: f32 = 203.0;
 
@@ -48,6 +77,8 @@ struct SourceTextures {
     rgb: wgpu::Texture,
     blit_linear_bg: wgpu::BindGroup,
     blit_nearest_bg: wgpu::BindGroup,
+    /// EASU reads the converted picture through this.
+    easu_bg: wgpu::BindGroup,
 }
 
 pub struct Renderer {
@@ -69,6 +100,16 @@ pub struct Renderer {
     ui_target: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup, (u32, u32))>,
     /// SDR swapchain format, and whether HDR10 output is possible.
     sdr_format: wgpu::TextureFormat,
+    upscaler: Upscaler,
+    /// RCAS strength in stops (0 = strongest; AMD's default is 0.2).
+    sharp_stops: f32,
+    up_sm: wgpu::ShaderModule,
+    up_bgl: wgpu::BindGroupLayout,
+    easu_pipeline: wgpu::RenderPipeline,
+    rcas_pipeline: wgpu::RenderPipeline,
+    up_params: wgpu::Buffer,
+    /// EASU output at the viewport size and RCAS's bind group reading it.
+    easu_target: Option<(wgpu::Texture, wgpu::TextureView, wgpu::BindGroup, (u32, u32))>,
     hdr_supported: bool,
     hdr_out: bool,
     params: wgpu::Buffer,
@@ -273,6 +314,41 @@ impl Renderer {
                 },
             ],
         });
+        let up_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("upscale"),
+            source: wgpu::ShaderSource::Wgsl(format!("{common}\n{}", include_str!("upscale.wgsl")).into()),
+        });
+        let up_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("upscale"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let up_params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("upscale params"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let ui_params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ui params"),
             size: 16,
@@ -312,6 +388,8 @@ impl Renderer {
             format,
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         );
+        let easu_pipeline = make_pipeline(&device, "easu", &up_sm, "fs_easu", &up_bgl, INTER, None);
+        let rcas_pipeline = make_pipeline(&device, "rcas", &up_sm, "fs_rcas", &up_bgl, format, None);
 
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("params"),
@@ -348,6 +426,14 @@ impl Renderer {
             ui_params,
             ui_target: None,
             sdr_format: format,
+            upscaler: Upscaler::Smooth,
+            sharp_stops: 0.2,
+            up_sm,
+            up_bgl,
+            easu_pipeline,
+            rcas_pipeline,
+            up_params,
+            easu_target: None,
             hdr_supported,
             hdr_out: false,
             params,
@@ -398,6 +484,14 @@ impl Renderer {
         };
         let blit_linear_bg = blit_bg(&self.linear);
         let blit_nearest_bg = blit_bg(&self.nearest);
+        let easu_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("easu"),
+            layout: &self.up_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&rgb_view) },
+                wgpu::BindGroupEntry { binding: 1, resource: self.up_params.as_entire_binding() },
+            ],
+        });
         self.write_params(f);
         log::info!("renderer: source textures for {f}");
         self.src = Some(SourceTextures {
@@ -409,6 +503,7 @@ impl Renderer {
             rgb,
             blit_linear_bg,
             blit_nearest_bg,
+            easu_bg,
         });
     }
 
@@ -432,6 +527,48 @@ impl Renderer {
         ];
         let bytes: Vec<u8> = p.iter().flat_map(|v| v.to_ne_bytes()).collect();
         self.queue.write_buffer(&self.params, 0, &bytes);
+    }
+
+    pub fn set_upscaler(&mut self, u: Upscaler, sharp_stops: f32) {
+        if u != self.upscaler {
+            log::info!("upscaler: {u:?}");
+        }
+        self.upscaler = u;
+        self.sharp_stops = sharp_stops.clamp(0.0, 2.0);
+    }
+
+    /// Is FSR doing work right now (enlarging, not 1:1)?
+    pub fn fsr_active(&self) -> bool {
+        self.src.as_ref().is_some_and(|s| {
+            let (_, _, w, _, exact) = self.viewport(&s.format);
+            self.upscaler == Upscaler::Fsr && !exact && w > s.format.width as f32 + 0.5
+        })
+    }
+
+    fn ensure_easu_target(&mut self, w: u32, h: u32) {
+        if self.easu_target.as_ref().is_some_and(|t| t.3 == (w, h)) {
+            return;
+        }
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("easu"),
+            size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: INTER,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rcas"),
+            layout: &self.up_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: self.up_params.as_entire_binding() },
+            ],
+        });
+        self.easu_target = Some((tex, view, bg, (w, h)));
     }
 
     pub fn hdr_supported(&self) -> bool {
@@ -464,6 +601,7 @@ impl Renderer {
             f,
             Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         );
+        self.rcas_pipeline = make_pipeline(&self.device, "rcas", &self.up_sm, "fs_rcas", &self.up_bgl, f, None);
         if let Some(s) = &self.src {
             self.write_params(s.format);
         }
@@ -614,6 +752,16 @@ impl Renderer {
         };
         t.t_acquire = now_ns();
         let view = st.texture.create_view(&Default::default());
+        // FSR when enlarging: prepare its target and parameters first.
+        let fsr = self.fsr_active();
+        if fsr {
+            let f = self.src.as_ref().unwrap().format;
+            let (x, y, w, h, _) = self.viewport(&f);
+            self.ensure_easu_target(w as u32, h as u32);
+            let p: [f32; 8] = [f.width as f32, f.height as f32, w, h, x, y, (-self.sharp_stops).exp2(), 0.0];
+            let bytes: Vec<u8> = p.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            self.queue.write_buffer(&self.up_params, 0, &bytes);
+        }
         let mut enc = self.device.create_command_encoder(&Default::default());
         if let Some(s) = self.src.as_ref().filter(|s| !s.convert_bg.is_empty()) {
             let rgb_view = s.rgb.create_view(&Default::default());
@@ -633,20 +781,56 @@ impl Renderer {
                 pass.draw(0..3, 0..1);
             }
             let (x, y, w, h, exact) = self.viewport(&s.format);
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("blit"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            });
-            pass.set_viewport(x, y, w, h, 0.0, 1.0);
-            pass.set_pipeline(&self.blit_pipeline);
-            pass.set_bind_group(0, if exact { &s.blit_nearest_bg } else { &s.blit_linear_bg }, &[]);
-            pass.draw(0..3, 0..1);
+            if fsr {
+                // EASU: converted picture → viewport-sized texture.
+                let (_, easu_view, rcas_bg, _) = self.easu_target.as_ref().unwrap();
+                {
+                    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("easu"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: easu_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                        })],
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(&self.easu_pipeline);
+                    pass.set_bind_group(0, &s.easu_bg, &[]);
+                    pass.draw(0..3, 0..1);
+                }
+                // RCAS: sharpen 1:1 into the viewport.
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("rcas"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_viewport(x, y, w, h, 0.0, 1.0);
+                pass.set_pipeline(&self.rcas_pipeline);
+                pass.set_bind_group(0, rcas_bg, &[]);
+                pass.draw(0..3, 0..1);
+            } else {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("blit"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_viewport(x, y, w, h, 0.0, 1.0);
+                pass.set_pipeline(&self.blit_pipeline);
+                let nearest = exact || self.upscaler == Upscaler::Pixel;
+                pass.set_bind_group(0, if nearest { &s.blit_nearest_bg } else { &s.blit_linear_bg }, &[]);
+                pass.draw(0..3, 0..1);
+            }
         } else {
             enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clear"),
