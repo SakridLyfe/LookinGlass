@@ -376,6 +376,8 @@ impl App {
             .filter(|x| x.t_shown.is_some())
             .map(|x| ms(x.t_present as i64 - x.t_dequeue as i64 - x.held_ns as i64))
             .collect();
+        // Audio latency for the same frames (NaN when there's no audio).
+        let audio: Vec<f32> = r.iter().filter(|x| x.t_shown.is_some()).map(|x| x.audio_ms).collect();
         let interval: Vec<f32> = r
             .windows(2)
             .filter(|w| w[0].generation == w[1].generation && w[1].sequence == w[0].sequence.wrapping_add(1))
@@ -437,7 +439,22 @@ impl App {
                 None => "off".into(),
             },
         ));
-        overlay::PerfData { latency, app, interval, nominal, rows }
+        // A/V sync: how far audio trails the picture (positive = audio late).
+        let audio_ok: Vec<f32> = audio.iter().copied().filter(|v| v.is_finite()).collect();
+        let sync_ms = (!audio_ok.is_empty() && !latency.is_empty())
+            .then(|| pct(&audio_ok, 0.5) - pct(&latency, 0.5));
+        if let Some(d) = sync_ms {
+            rows.push((
+                "A/V sync".to_string(),
+                format!(
+                    "audio {:.0} ms {} · {}",
+                    d.abs(),
+                    if d >= 0.0 { "behind" } else { "ahead" },
+                    overlay::sync_verdict(d).0
+                ),
+            ));
+        }
+        overlay::PerfData { latency, app, interval, nominal, rows, audio, sync_ms }
     }
 
     fn menu_bar_setting(&self) -> bool {
@@ -948,6 +965,12 @@ impl App {
         drop(frame); // buffer goes back to the driver now
 
         let tag = self.stats.records.len();
+        let audio_ms = self
+            .audio
+            .as_ref()
+            .map(|a| a.shared.latency_us.load(Ordering::Relaxed) as f32 / 1000.0)
+            .filter(|v| *v > 0.0)
+            .unwrap_or(f32::NAN);
         let fb = &mut self.feedback;
         let pacer = &mut self.pacer;
         let (mut d_ms, mut held_ns) = (f32::NAN, 0u64);
@@ -981,6 +1004,7 @@ impl App {
                     t_present: t.t_present,
                     d_ms,
                     held_ns,
+                    audio_ms,
                     ..Default::default()
                 });
             }

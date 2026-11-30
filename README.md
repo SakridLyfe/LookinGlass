@@ -106,8 +106,20 @@ fullscreen.
     - dropped frames
     - audio latency and underruns
   - Graphs:
-    - capture → screen per frame, with LookinGlass's share underneath
-    - on-screen frame interval against the source period
+    - **Latency: video vs audio**, on one axis: the picture (capture → screen),
+      the audio (estimated capture → speaker), LookinGlass's own share, and a
+      ±20 ms "in sync" band around the picture.
+    - An **A/V sync marker** at the right edge brackets the gap between
+      picture and audio, labelled with the offset and coloured by verdict.
+      The same verdict is in the *A/V sync* row:
+      - green: in sync, within ±20 ms
+      - amber: acceptable, within EBU R37 (audio ≤ 60 ms late / ≤ 40 ms early)
+      - red: out of sync
+    - On-screen frame interval against the source period.
+  - Typical reading here: picture ~1.6 ms, audio ~59 ms, so audio trails by
+    ~57 ms (amber). Most of that is the sc0710's 21 ms audio chunks; see
+    Audio. Fixing it would mean delaying the picture to meet the audio,
+    which trades away latency.
   - Cost: ~0.1 ms per frame while shown (measured: 0.69 vs 0.60 ms p50,
     no judder), nothing when hidden.
   - It measures everything from the capture card onward. Controller → console

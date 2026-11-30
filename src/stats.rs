@@ -30,6 +30,8 @@ pub struct Record {
     pub d_ms: f32,
     /// How long phase pacing held this present (ns).
     pub held_ns: u64,
+    /// Estimated audio capture → speaker latency at this frame (ms; NaN = no audio).
+    pub audio_ms: f32,
 }
 
 #[derive(Default)]

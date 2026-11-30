@@ -70,6 +70,10 @@ pub struct PerfData {
     pub interval: Vec<f32>,
     /// Source frame period (ms), the reference line for intervals.
     pub nominal: f32,
+    /// Estimated audio capture → speaker latency per frame (ms; NaN = none).
+    pub audio: Vec<f32>,
+    /// Audio latency − video latency, p50 over the window (ms).
+    pub sync_ms: Option<f32>,
     /// Label/value rows shown above the graphs.
     pub rows: Vec<(String, String)>,
 }
@@ -546,13 +550,7 @@ fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
             let green = egui::Color32::from_rgb(74, 222, 128);
             let blue = egui::Color32::from_rgb(96, 165, 250);
             let amber = egui::Color32::from_rgb(251, 191, 36);
-            let lat_max = d.latency.iter().fold(4.0f32, |m, v| m.max(*v)) * 1.5;
-            graph(ui, "Capture to screen (ms)", &[(&d.latency, green), (&d.app, blue)], 0.0, lat_max, None);
-            ui.label(
-                egui::RichText::new("green: capture to screen   blue: LookinGlass's own share")
-                    .small()
-                    .color(egui::Color32::from_gray(150)),
-            );
+            latency_graph(ui, d, green, blue);
             ui.add_space(4.0);
             let n = d.nominal.max(1.0);
             graph(ui, "Frame interval on screen (ms)", &[(&d.interval, amber)], n - 8.0, n + 8.0, Some(n));
@@ -843,4 +841,79 @@ impl Menus<'_> {
             self.act(ui, MenuAction::Quit);
         }
     }
+}
+
+/// (label, colour) for an A/V offset (audio − video, ms):
+/// - within ±20 ms: in sync (green)
+/// - audio up to 60 ms late or 40 ms early: acceptable, the EBU R37
+///   broadcast tolerance (amber)
+/// - beyond that: out of sync (red)
+pub fn sync_verdict(d: f32) -> (&'static str, egui::Color32) {
+    if d.abs() <= 20.0 {
+        ("in sync", egui::Color32::from_rgb(74, 222, 128))
+    } else if (-40.0..=60.0).contains(&d) {
+        ("acceptable (EBU R37)", egui::Color32::from_rgb(251, 191, 36))
+    } else {
+        ("out of sync", egui::Color32::from_rgb(248, 113, 113))
+    }
+}
+
+/// Video and audio latency on one axis, with LookinGlass's own share, the
+/// ±20 ms "in sync" band around the picture, and an A/V sync marker.
+fn latency_graph(ui: &mut egui::Ui, d: &PerfData, green: egui::Color32, blue: egui::Color32) {
+    let purple = egui::Color32::from_rgb(192, 132, 252);
+    ui.label(egui::RichText::new("Latency: video vs audio (ms)").small());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(316.0, 96.0), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, egui::Color32::from_white_alpha(10));
+    let finite_max = |v: &[f32]| v.iter().copied().filter(|x| x.is_finite()).fold(0.0f32, f32::max);
+    let y1 = (finite_max(&d.latency).max(finite_max(&d.audio)) * 1.25).max(8.0);
+    let plot = rect.shrink2(egui::vec2(0.0, 4.0));
+    let y_of = |v: f32| plot.bottom() - (v / y1).clamp(0.0, 1.0) * plot.height();
+    let n = d.latency.len().max(2);
+    let x_of = |i: usize| plot.left() + i as f32 * (plot.width() - 44.0) / (n - 1) as f32;
+    // "In sync" band: picture latency ±20 ms.
+    let vid = {
+        let mut v: Vec<f32> = d.latency.clone();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v.get(v.len() / 2).copied().unwrap_or(0.0)
+    };
+    let band = egui::Rect::from_x_y_ranges(plot.left()..=plot.right(), y_of(vid + 20.0)..=y_of((vid - 20.0).max(0.0)));
+    p.rect_filled(band, 0.0, egui::Color32::from_rgba_unmultiplied(74, 222, 128, 18));
+    for (series, color) in [(&d.app, blue), (&d.latency, green), (&d.audio, purple)] {
+        let pts: Vec<egui::Pos2> =
+            series.iter().enumerate().filter(|(_, v)| v.is_finite()).map(|(i, v)| egui::pos2(x_of(i), y_of(*v))).collect();
+        if pts.len() >= 2 {
+            p.add(egui::Shape::line(pts, egui::Stroke::new(1.4, color)));
+        }
+    }
+    // Sync marker at the right edge: a bracket from the picture's latency to
+    // the audio's, coloured by the verdict, with the offset.
+    if let Some(off) = d.sync_ms {
+        let (verdict, col) = sync_verdict(off);
+        let x = plot.right() - 30.0;
+        let (ya, yb) = (y_of(vid), y_of(vid + off));
+        let st = egui::Stroke::new(2.0, col);
+        p.line_segment([egui::pos2(x, ya), egui::pos2(x, yb)], st);
+        for y in [ya, yb] {
+            p.line_segment([egui::pos2(x - 4.0, y), egui::pos2(x + 4.0, y)], st);
+        }
+        p.text(
+            egui::pos2(x + 6.0, (ya + yb) / 2.0),
+            egui::Align2::LEFT_CENTER,
+            format!("{:+.0}", off),
+            egui::FontId::monospace(10.0),
+            col,
+        );
+        let _ = verdict;
+    }
+    let font = egui::FontId::monospace(9.0);
+    let dim = egui::Color32::from_gray(150);
+    p.text(rect.left_top() + egui::vec2(3.0, 2.0), egui::Align2::LEFT_TOP, format!("{y1:.0}"), font.clone(), dim);
+    p.text(rect.left_bottom() + egui::vec2(3.0, -2.0), egui::Align2::LEFT_BOTTOM, "0", font, dim);
+    ui.label(
+        egui::RichText::new("green: picture   purple: audio (est.)   blue: LookinGlass share   band: ±20 ms")
+            .small()
+            .color(egui::Color32::from_gray(150)),
+    );
 }

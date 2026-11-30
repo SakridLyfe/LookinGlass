@@ -49,6 +49,8 @@ pub struct Pacer {
     /// toggled, refresh changed). A VRR flip can occasionally land on the
     /// grid, so a rolling vote alone would let pacing switch back on.
     vrr_latched: bool,
+    /// Recent present → on-screen times (ms).
+    lat: VecDeque<f64>,
     pub held: u64,
     pub held_ns: u64,
     pub switches: u64,
@@ -152,6 +154,26 @@ impl Pacer {
             return;
         }
         let latency = (t_shown as i64 - t_present as i64) as f64 / 1e6;
+        self.lat.push_back(latency);
+        if self.lat.len() > 60 {
+            self.lat.pop_front();
+        }
+        // Second VRR signal: under VRR a frame flips well under one refresh
+        // after present; a fixed-refresh compositor (KWin) adds at least a
+        // refresh. At 60 Hz on a 240 Hz-max panel VRR flips also land on the
+        // 240 Hz grid, so the "shown early" test alone can miss VRR.
+        if !self.vrr_latched && self.lat.len() >= 30 {
+            let mut v: Vec<f64> = self.lat.iter().copied().collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            if v[v.len() / 2] < 0.3 * self.refresh as f64 / 1e6 {
+                self.vrr_latched = true;
+                self.late = false;
+                self.hist.clear();
+                if self.deadline.take().is_some() {
+                    log::info!("pacing: VRR detected (flips right after present); pacing off for this output");
+                }
+            }
+        }
         self.on_grid.push_back(latency + EARLY_TOLERANCE_MS >= d_ms as f64);
         if self.on_grid.len() > GRID_WINDOW {
             self.on_grid.pop_front();
