@@ -118,6 +118,8 @@ pub struct Config {
     /// The game's response: camera speed ~ ((s - deadzone) / (1 - deadzone))^curve.
     /// We send the inverse, so camera speed follows mouse speed.
     pub stick_curve: f32,
+    /// Measured response of the game; replaces deadzone and curve when set.
+    pub response: Option<crate::response::Response>,
     /// Most turning owed after a fast flick, in seconds of full tilt.
     pub stick_max_owed: f32,
     /// Owed turning is delivered over about this long (lower = snappier).
@@ -140,6 +142,7 @@ impl Default for Config {
             stick_sens: 0.25,
             stick_deadzone: 0.15,
             stick_curve: 1.0,
+            response: None,
             stick_max_owed: 0.5,
             stick_catchup_ms: 12.0,
             gyro_sens: 0.05,
@@ -185,6 +188,8 @@ pub struct Kbm {
     /// LookinGlass says its window is focused; refreshed every second, so a
     /// closed or stuck LookinGlass releases the devices within 3 s.
     pub focus_until: Mutex<Option<Instant>>,
+    /// Right stick held by a stick measurement, until a time.
+    hold: Mutex<Option<((f32, f32), Instant)>>,
     devices: Mutex<Vec<(String, Arc<File>, bool, bool)>>,
     /// Virtual keyboard (uinput) for passing desktop shortcuts on.
     vkbd: Mutex<Option<File>>,
@@ -201,6 +206,7 @@ impl Default for Kbm {
             released: AtomicBool::new(false),
             eligible: AtomicBool::new(false),
             focus_until: Mutex::new(None),
+            hold: Mutex::new(None),
             devices: Mutex::new(Vec::new()),
             vkbd: Mutex::new(None),
             mirrored: Mutex::new(HashSet::new()),
@@ -221,6 +227,18 @@ impl Kbm {
         if focused && !was {
             self.released.store(false, Ordering::SeqCst);
         }
+    }
+
+    /// Hold the right stick for a measurement (at most 2 s, so it lets go by
+    /// itself if LookinGlass stops; None lets go now).
+    pub fn set_hold(&self, stick: Option<((f32, f32), Duration)>) {
+        *self.hold.lock().unwrap() = stick.map(|(s, d)| (s, Instant::now() + d.min(Duration::from_secs(2))));
+    }
+
+    /// The held stick, while LookinGlass is focused.
+    pub fn held_stick(&self, now: Instant) -> Option<(f32, f32)> {
+        let h = (*self.hold.lock().unwrap())?;
+        (now < h.1 && self.focused()).then_some(h.0)
     }
 
     /// Evdev codes held now, for the Key map window. Empty unless captured:
@@ -455,12 +473,20 @@ fn stick_owed(cfg: &Config, st: &mut State, dt_ms: f32) -> Option<(f32, f32)> {
     let dt = (dt_ms / 1000.0).clamp(0.0, 0.05);
     let (px, py) = st.owed;
     let (mut ox, mut oy) = (px - st.sending.0 * dt, py - st.sending.1 * dt);
-    // Never overshoot into a reverse turn.
+    // Below the game's slowest turn speed the stick can only send pulses:
+    // less than half a pulse owed waits. Overshoot up to that is remembered, so
+    // slow movement keeps its distance, but always below what would turn back.
+    let horizon = (cfg.stick_catchup_ms / 1000.0).max(1e-3);
+    let rest = cfg.response.as_ref().map_or((0.0, 0.0), |r| {
+        // Round games: the threshold is on the length, so each axis gets 0.7.
+        let h = 0.5 * r.slowest() * horizon * if r.axial { 1.0 } else { 0.7 };
+        (h, h * r.y)
+    });
     if ox * px < 0.0 {
-        ox = 0.0;
+        ox = ox.clamp(-rest.0, rest.0) * 0.99;
     }
     if oy * py < 0.0 {
-        oy = 0.0;
+        oy = oy.clamp(-rest.1, rest.1) * 0.99;
     }
     ox += dx as f32 * c;
     oy += dy as f32 * c * sy;
@@ -470,20 +496,30 @@ fn stick_owed(cfg: &Config, st: &mut State, dt_ms: f32) -> Option<(f32, f32)> {
         oy *= cfg.stick_max_owed / m;
     }
     let m = (ox * ox + oy * oy).sqrt();
-    if m < 1e-5 {
-        st.owed = (0.0, 0.0);
+    let still = match &cfg.response {
+        Some(r) if r.axial => ox.abs() <= rest.0 && oy.abs() <= rest.1,
+        Some(r) => ox.hypot(oy / r.y) <= rest.0 / 0.7,
+        None => m < 1e-5,
+    };
+    if still {
+        st.owed = if cfg.response.is_some() { (ox, oy) } else { (0.0, 0.0) };
         st.sending = (0.0, 0.0);
         return None;
     }
-    let horizon = (cfg.stick_catchup_ms / 1000.0).max(1e-3);
-    // Speed needed, as a fraction of the game's full-tilt speed.
-    let need = (m / horizon).min(1.0);
     st.owed = (ox, oy);
-    st.sending = (ox / m * need, oy / m * need);
-    // Invert the game's response: speed fraction -> stick deflection.
-    let s = cfg.stick_deadzone + (1.0 - cfg.stick_deadzone) * need.powf(1.0 / cfg.stick_curve.max(0.1));
-    let s = s.min(1.0);
-    Some((ox / m * s, oy / m * s))
+    let (stick, sending) = match &cfg.response {
+        // Measured: the game's own axes and vertical speed.
+        Some(r) => r.stick(ox / horizon, oy / horizon),
+        // Speed needed, as a fraction of the game's full-tilt speed, through
+        // the inverse of the game's dead zone and curve.
+        None => {
+            let need = (m / horizon).min(1.0);
+            let s = (cfg.stick_deadzone + (1.0 - cfg.stick_deadzone) * need.powf(1.0 / cfg.stick_curve.max(0.1))).min(1.0);
+            ((ox / m * s, oy / m * s), (ox / m * need, oy / m * need))
+        }
+    };
+    st.sending = sending;
+    Some(stick)
 }
 
 // ---------------------------------------------------------------- devices
@@ -721,6 +757,97 @@ mod tests {
         assert!((delivered(&k, &fast) - want).abs() < want * 0.1, "{} vs {want}", delivered(&k, &fast));
         assert!(fast[20] > 0.99, "still at full tilt 100 ms after a 30 ms flick");
         assert_eq!(*fast.last().unwrap(), 0.0, "rests once caught up");
+    }
+
+    #[test]
+    fn distance_is_preserved_through_a_measured_response() {
+        let k = stick_kbm();
+        let game = |s: f32| if s <= 0.2 { 0.0 } else { 0.04 + 0.96 * ((s - 0.2) / 0.8).powf(1.8) };
+        let m: Vec<(f32, f32)> = (0..=50).map(|i| i as f32 / 50.0).map(|s| (s, game(s))).collect();
+        k.cfg.lock().unwrap().response = crate::response::Response::fit(&m);
+        assert!(k.cfg.lock().unwrap().response.is_some());
+        let t0 = Instant::now();
+        for (i, (dx, every, ms)) in [(1, 8, 400), (3, 4, 200), (40, 1, 20)].into_iter().enumerate() {
+            let xs = run(&k, t0 + Duration::from_secs(i as u64 * 2), dx, every, ms, ms + 600);
+            let got: f32 = xs.iter().map(|s| game(*s)).sum::<f32>() * 0.005;
+            let want = (ms / every) as f32 * dx as f32 * 0.25 / 1000.0;
+            assert!((got - want).abs() < want * 0.1, "{dx}/{every}ms: {got} vs {want}");
+        }
+    }
+
+    const ZELDA: &str = "0.3500:0.0618 0.4000:0.1400 0.4500:0.1980 0.5000:0.2659 0.5500:0.3473 0.6000:0.4381 0.6500:0.5354 0.7000:0.6409 0.7500:0.7556 0.8000:0.8735 0.8500:1.0000";
+
+    /// Sample every 10 ms (uneven, like the real link); returns the sticks.
+    fn run_xy(k: &Kbm, (dx, dy): (i32, i32), move_ms: u64, total_ms: u64) -> Vec<(u64, (f32, f32))> {
+        let t0 = Instant::now();
+        let mut out = Vec::new();
+        let mut next = 5;
+        for t in 0..total_ms {
+            let now = t0 + Duration::from_millis(t);
+            if t < move_ms {
+                k.st.lock().unwrap().moves.push_back((now, dx, dy));
+            }
+            if t == next {
+                let dt = [7, 11, 9, 14, 10][out.len() % 5];
+                next = t + dt;
+                out.push((dt, k.sample(now, [0; 3]).right.unwrap_or((0.0, 0.0))));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn stick_rests_after_the_mouse_stops() {
+        for (dx, dy) in [(3, 2), (-5, 5), (1, 0), (7, -1), (20, 13)] {
+            let k = stick_kbm();
+            k.cfg.lock().unwrap().response = crate::response::Response::decode(ZELDA);
+            let xs = run_xy(&k, (dx, dy), 60, 1500);
+            // Past the longest catch-up: never moves again, and never turned back.
+            assert!(xs[xs.len() - 30..].iter().all(|x| x.1 == (0.0, 0.0)), "{dx},{dy}: {:?}", &xs[xs.len() - 6..]);
+            assert!(xs.iter().all(|x| x.1.0 * dx as f32 >= 0.0 && x.1.1 * -dy as f32 >= 0.0), "{dx},{dy} reversed");
+        }
+    }
+
+    #[test]
+    fn stick_rests_after_small_moves_on_an_uneven_link() {
+        let mut seed = 7u32;
+        let mut rnd = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed % n
+        };
+        let mut bad = 0;
+        for _ in 0..300 {
+            let k = stick_kbm();
+            k.cfg.lock().unwrap().response = crate::response::Response::decode(ZELDA);
+            let (dx, dy) = (rnd(41) as i32 - 20, rnd(41) as i32 - 20);
+            let mut now = Instant::now();
+            let mut xs = Vec::new();
+            k.sample(now, [0; 3]);
+            k.st.lock().unwrap().moves.push_back((now, dx, dy));
+            for _ in 0..60 {
+                now += Duration::from_millis([5, 8, 10, 12, 16, 25, 45][rnd(7) as usize]);
+                xs.push(k.sample(now, [0; 3]).right.unwrap_or((0.0, 0.0)));
+            }
+            let reversed = xs.iter().any(|x| x.0 * (dx as f32) < 0.0 || x.1 * (dy as f32) > 0.0);
+            let busy = xs[30..].iter().any(|x| *x != (0.0, 0.0));
+            bad += (reversed || busy) as u32;
+        }
+        assert_eq!(bad, 0, "of 300 moves reversed or never rested");
+    }
+
+    #[test]
+    fn measurement_hold_expires_and_needs_focus() {
+        let k = Kbm::default();
+        let now = Instant::now();
+        k.set_hold(Some(((0.5, 0.0), Duration::from_secs(60))));
+        assert_eq!(k.held_stick(now), None, "not focused");
+        k.set_focus(true);
+        assert_eq!(k.held_stick(now), Some((0.5, 0.0)));
+        assert_eq!(k.held_stick(now + Duration::from_millis(2100)), None, "capped at 2 s");
+        k.set_hold(None);
+        assert_eq!(k.held_stick(now), None);
     }
 
     #[test]

@@ -55,6 +55,9 @@ pub enum MenuAction {
     InputForget,
     InputWake,
     InputRecenter,
+    /// Measure this game's stick response from the picture / forget it.
+    MeasureStick,
+    ForgetStick,
     InputIdentify,
     /// Set one game-profile setting (key, value).
     SetGame(&'static str, String),
@@ -117,6 +120,8 @@ pub struct InputInfo {
     pub mouse_curve: f32,
     pub mouse_catchup_ms: f32,
     pub mouse_max_owed: f32,
+    /// Measured stick response of this game (replaces deadzone and curve).
+    pub response: Option<crate::response::Response>,
     /// Control list in use ("none" or a list id), names the user changed, and
     /// every list there is.
     pub controls: String,
@@ -284,6 +289,8 @@ pub struct MenuInfo {
     pub perf_level: OverlayLevel,
     pub controller_level: OverlayLevel,
     pub input: InputInfo,
+    /// Message over the picture, with a progress 0..1.
+    pub banner: Option<(String, Option<f32>)>,
     pub devices: DeviceMenu,
     /// Draw the menu bar (enabled and windowed).
     pub menu_bar: bool,
@@ -344,6 +351,8 @@ pub struct Overlay {
     perf_visible: bool,
     /// Menu bar shown: egui runs every frame then.
     menubar_visible: bool,
+    /// Message shown over the picture: egui runs every frame then.
+    banner_visible: bool,
     /// Pointer is over the bar or dragging its slider: keep it up.
     pub bar_hovered: bool,
     /// Synthetic input queued by the test hook.
@@ -375,6 +384,7 @@ impl Overlay {
             bar_visible: false,
             perf_visible: false,
             menubar_visible: false,
+            banner_visible: false,
             bar_hovered: false,
             injected: Vec::new(),
             pending: None,
@@ -471,6 +481,13 @@ impl Overlay {
         }
     }
 
+    pub fn set_banner_visible(&mut self, v: bool) {
+        if v != self.banner_visible {
+            self.banner_visible = v;
+            self.dirty = true;
+        }
+    }
+
     pub fn bar_visible(&self) -> bool {
         self.bar_visible
     }
@@ -481,12 +498,12 @@ impl Overlay {
 
     /// Does the next presented frame need an egui pass?
     pub fn wants_frame(&self) -> bool {
-        self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.menubar_visible || self.pending.is_some()
+        self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.menubar_visible || self.banner_visible || self.pending.is_some()
     }
 
     /// Run the UI (if needed) and return the actions picked this frame.
     pub fn run(&mut self, window: &Window, info: &MenuInfo) -> Vec<MenuAction> {
-        if !(self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.menubar_visible) {
+        if !(self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.menubar_visible || self.banner_visible) {
             return Vec::new();
         }
         self.dirty = false;
@@ -535,6 +552,9 @@ impl Overlay {
             open = bg.context_menu_opened() || egui::Popup::is_any_open(ui.ctx());
             if let Some(perf) = &info.perf {
                 perf_panel(ui, perf, if info.menu_bar { MENUBAR_H } else { 0.0 });
+            }
+            if let Some((text, progress)) = &info.banner {
+                banner(ui, text, *progress, if info.menu_bar { MENUBAR_H } else { 0.0 });
             }
 
             if self.bar_visible {
@@ -689,6 +709,8 @@ fn speaker_icon(ui: &mut egui::Ui, vol: f32, muted: bool) -> egui::Response {
 }
 
 // ------------------------------------------------------------ controllers panel
+
+const MEASURE_TIP: &str = "A minute and a half: turns the camera at 25 stick positions, then nudges it up, down and diagonally, and measures how fast the picture moves, so the mouse turns the camera exactly as far as it moved. First, in the game, stand still in an open place facing a detailed, distant view with nothing moving.";
 
 fn response_label(c: f32) -> String {
     match c {
@@ -1028,6 +1050,22 @@ fn panel_frame() -> egui::Frame {
     egui::Frame::new().fill(egui::Color32::from_black_alpha(200)).corner_radius(10.0).inner_margin(egui::Margin::same(12))
 }
 
+/// Top-centre message over the picture.
+fn banner(ui: &mut egui::Ui, text: &str, progress: Option<f32>, top: f32) {
+    let screen = ui.max_rect();
+    let w = 520.0f32.min(screen.width() - 28.0);
+    let rect = egui::Rect::from_min_size(egui::pos2(screen.center().x - w / 2.0, screen.top() + top + 14.0), egui::vec2(w, 100.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Center)));
+    child.style_mut().interaction.selectable_labels = false;
+    panel_frame().show(&mut child, |ui| {
+        ui.label(egui::RichText::new(text).color(egui::Color32::WHITE));
+        if let Some(p) = progress {
+            ui.add_space(4.0);
+            ui.add(egui::ProgressBar::new(p).show_percentage());
+        }
+    });
+}
+
 /// Top-left: the performance panel and/or the controller panel, each at its
 /// own level (Settings ▸ Performance overlay / Controller overlay).
 fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
@@ -1324,7 +1362,7 @@ impl Menus<'_> {
             ui.set_min_width(280.0);
             let connected = st.state == "connected" || st.state == "connecting";
             if ui
-                .add_enabled(on && st.bonded && !connected, egui::Button::new("Connect / wake now"))
+                .add_enabled(on && st.bonded && !connected, egui::Button::new("Connect / wake now      Enter"))
                 .on_hover_text("Same as pressing a controller button: the Switch connects, and wakes if asleep")
                 .clicked()
             {
@@ -1495,30 +1533,56 @@ impl Menus<'_> {
                     }
                 }
             });
-            ui.menu_button(format!("Game deadzone: {:.0}%", inp.mouse_deadzone * 100.0), |ui| {
-                ui.label(
-                    egui::RichText::new("The game's own stick deadzone. Raise until the smallest mouse movement turns the camera; lower if small movements jump.")
-                        .weak()
-                        .small(),
-                );
-                for v in [0.0f32, 0.05, 0.08, 0.1, 0.12, 0.15, 0.18, 0.2, 0.25, 0.3] {
-                    if ui.add(egui::Button::selectable((inp.mouse_deadzone - v).abs() < 0.001, format!("{:.0}%", v * 100.0))).clicked() {
-                        self.act(ui, MenuAction::SetGame("mouse_deadzone", v.to_string()));
+            if let Some(r) = &inp.response {
+                let t = format!("Game response: measured (dead zone {:.0}%, full at {:.0}%)", r.deadzone() * 100.0, r.full_at() * 100.0);
+                ui.menu_button(t, |ui| {
+                    if ui.add_enabled(st.connected, egui::Button::new("Measure again")).on_hover_text(MEASURE_TIP).clicked() {
+                        self.act(ui, MenuAction::MeasureStick);
                     }
-                }
-            });
-            ui.menu_button(format!("Game response: {}", response_label(inp.mouse_curve)), |ui| {
-                ui.label(
-                    egui::RichText::new("How the game turns the stick into camera speed. Raise if slow mouse movement turns too fast compared with fast movement.")
-                        .weak()
-                        .small(),
-                );
-                for v in [1.0f32, 1.3, 1.6, 2.0, 2.5, 3.0] {
-                    if ui.add(egui::Button::selectable((inp.mouse_curve - v).abs() < 0.01, response_label(v))).clicked() {
-                        self.act(ui, MenuAction::SetGame("mouse_game_curve", v.to_string()));
+                    ui.label(egui::RichText::new(format!("Vertical speed {:.0}% of horizontal", r.y * 100.0)).weak().small());
+                    for (axial, label, tip) in [
+                        (true, "Stick axes: separate", "The game handles horizontal and vertical by themselves. Try the other one if diagonal aiming pulls towards straight lines or curves away from them."),
+                        (false, "Stick axes: round", "The game goes by how far the stick is from the centre. Try the other one if diagonal aiming pulls towards straight lines or curves away from them."),
+                    ] {
+                        if ui.add(egui::Button::selectable(r.axial == axial, label)).on_hover_text(tip).clicked() {
+                            let mut v = r.clone();
+                            v.axial = axial;
+                            self.act(ui, MenuAction::SetGame("stick_response", v.encode()));
+                        }
                     }
+                    if ui.button("Forget it (set by hand)").clicked() {
+                        self.act(ui, MenuAction::ForgetStick);
+                    }
+                });
+            } else {
+                if ui.add_enabled(st.connected, egui::Button::new("Measure stick response")).on_hover_text(MEASURE_TIP).on_disabled_hover_text("Connect to the console first").clicked() {
+                    self.act(ui, MenuAction::MeasureStick);
                 }
-            });
+                ui.menu_button(format!("Game deadzone: {:.0}%", inp.mouse_deadzone * 100.0), |ui| {
+                    ui.label(
+                        egui::RichText::new("The game's own stick deadzone. Raise until the smallest mouse movement turns the camera; lower if small movements jump.")
+                            .weak()
+                            .small(),
+                    );
+                    for v in [0.0f32, 0.05, 0.08, 0.1, 0.12, 0.15, 0.18, 0.2, 0.25, 0.3] {
+                        if ui.add(egui::Button::selectable((inp.mouse_deadzone - v).abs() < 0.001, format!("{:.0}%", v * 100.0))).clicked() {
+                            self.act(ui, MenuAction::SetGame("mouse_deadzone", v.to_string()));
+                        }
+                    }
+                });
+                ui.menu_button(format!("Game response: {}", response_label(inp.mouse_curve)), |ui| {
+                    ui.label(
+                        egui::RichText::new("How the game turns the stick into camera speed. Raise if slow mouse movement turns too fast compared with fast movement.")
+                            .weak()
+                            .small(),
+                    );
+                    for v in [1.0f32, 1.3, 1.6, 2.0, 2.5, 3.0] {
+                        if ui.add(egui::Button::selectable((inp.mouse_curve - v).abs() < 0.01, response_label(v))).clicked() {
+                            self.act(ui, MenuAction::SetGame("mouse_game_curve", v.to_string()));
+                        }
+                    }
+                });
+            }
             ui.menu_button(format!("Catch-up: {:.0} ms", inp.mouse_catchup_ms), |ui| {
                 ui.label(egui::RichText::new("How quickly owed turning is sent: lower is snappier, higher is smoother").weak().small());
                 for v in [5.0f32, 8.0, 12.0, 20.0, 30.0] {
@@ -2038,11 +2102,18 @@ mod tests {
                 ..Default::default()
             };
             let (info, actions) = (&self.info, &mut self.actions);
-            let out = self.ctx.run_ui(raw, |ui| {
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                if let Some((t, p)) = &info.banner {
+                    banner(ui, t, *p, 0.0);
+                }
                 ui.menu_button("Root", |ui| {
                     Menus { info, monitors: &[], current: None, actions: &mut *actions }.game_menu(ui);
+                    if let Some(st) = &info.input.stats {
+                        Menus { info, monitors: &[], current: None, actions: &mut *actions }.kbm_menu(ui, st);
+                    }
                 });
             });
+            out.textures_delta.clear(); // nothing paints here
             fn walk(s: &egui::Shape, v: &mut Vec<(String, egui::Rect)>) {
                 match s {
                     egui::Shape::Text(t) => v.push((t.galley.text().to_string(), t.visual_bounding_rect())),
@@ -2080,6 +2151,31 @@ mod tests {
             self.click("Root");
             self.click("Game: Default");
         }
+    }
+
+    #[test]
+    fn stick_measurement_menu_and_banner() {
+        let mut r = Rig::new();
+        let mut st = crate::controller::ControllerStats { connected: true, ..Default::default() };
+        st.kbm.supported = true;
+        r.info.input.stats = Some(st);
+        r.info.banner = Some(("Measuring the stick response".into(), Some(0.4)));
+        r.frame(vec![]);
+        r.frame(vec![]);
+        assert!(r.shown("Measuring the stick response").is_some());
+        assert!(r.texts.iter().any(|t| t.0.contains("40")), "{:?}", r.texts);
+        r.click("Root");
+        r.click("Keyboard & mouse");
+        r.click("Measure stick response");
+        assert!(matches!(r.actions[..], [MenuAction::MeasureStick]), "{:?}", r.actions.len());
+        // Measured: the manual dead zone and curve give way to the result.
+        r.info.banner = None;
+        r.info.input.response = crate::response::Response::decode("0.2:0.05 0.9:1");
+        r.click("Root");
+        r.click("Keyboard & mouse");
+        assert!(r.shown("Measure stick response").is_none());
+        assert!(!r.texts.iter().any(|t| t.0.starts_with("Game deadzone")));
+        assert!(r.shown("Game response: measured (dead zone 20%, full at 90%)").is_some(), "{:?}", r.texts);
     }
 
     const HINT: &str = "New game (e.g. Zelda)";
@@ -2145,7 +2241,8 @@ mod tests {
             events,
             ..Default::default()
         };
-        let out = ctx.run_ui(raw, |ui| keymap_ui(ui, inp, ks, &mut actions));
+        let mut out = ctx.run_ui(raw, |ui| keymap_ui(ui, inp, ks, &mut actions));
+        out.textures_delta.clear(); // nothing paints here
         let mut texts = Vec::new();
         out.shapes.iter().for_each(|s| walk(&s.shape, &mut texts));
         (actions, texts)

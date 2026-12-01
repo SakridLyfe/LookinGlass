@@ -103,7 +103,7 @@ input profile (each menu says which profile).
   installs `lookinglass-pad`, a system service that sends the DualSense to a
   Switch 2 as a Pro Controller 2 over this PC's Bluetooth adapter (pairing,
   wake on button press, gyro). Control it from the **Input** menu: Send to
-  console (Ctrl+I), Console ▸ (connect/wake, pair, forget), Motion ▸ (gyro,
+  console (Ctrl+I), Console ▸ (connect/wake, also Enter; pair, forget), Motion ▸ (gyro,
   invert, sensitivity, recenter), Buttons ▸ (Nintendo or Xbox-style layout),
   and **Controllers…**, a separate window with player slots, battery and
   Identify. Keyboard and mouse

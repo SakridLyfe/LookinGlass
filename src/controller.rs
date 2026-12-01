@@ -57,6 +57,8 @@ pub struct KbmStatus {
     pub held: Vec<u16>,
     /// The service takes per-game bindings.
     pub rebind: bool,
+    /// The service can hold the stick for a measurement.
+    pub calibrate: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -97,6 +99,7 @@ fn parse_json(line: &str) -> Option<ControllerStats> {
             mice: v["kbm"]["mice"].as_u64().unwrap_or(0) as u32,
             held: v["kbm"]["held"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u16).collect()).unwrap_or_default(),
             rebind: v["kbm"]["rebind"].as_bool().unwrap_or(false),
+            calibrate: v["kbm"]["calibrate"].as_bool().unwrap_or(false),
         },
         devices: v["devices"]
             .as_array()

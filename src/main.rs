@@ -4,6 +4,7 @@
 //! there is no render tick. See README.md.
 
 mod audio;
+mod calibrate;
 mod capture;
 mod clock;
 mod controller;
@@ -19,6 +20,7 @@ mod record;
 mod pacing;
 mod place;
 mod render;
+mod response;
 mod settings;
 mod stats;
 
@@ -57,7 +59,7 @@ lookinglass [options]
 right-click: menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
 audio: mouse wheel or Up/Down = volume, M = mute (volume bar: hover the bottom centre)
 recording (right-click > Recording): Alt+F9 start/stop recording, Alt+F10 save replay
-keys: Alt menu bar, P performance overlay, C centre window, F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
+keys: Alt menu bar, P performance overlay, C centre window, Enter wake / connect the Switch 2, F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
 
 struct Args {
     /// Capture device from the command line (overrides Settings).
@@ -162,6 +164,15 @@ enum UserEvent {
     Frame,
 }
 
+struct Measuring {
+    sweep: calibrate::Sweep,
+    game: String,
+    /// Capture generation it started in (a renegotiation spoils it).
+    generation: Option<u64>,
+    /// Capture was released before it started: leave it released.
+    was_released: bool,
+}
+
 struct App {
     args: Args,
     instance: wgpu::Instance,
@@ -204,6 +215,17 @@ struct App {
     panels: Vec<panel::PanelWindow>,
     /// Game control lists (Key map window).
     control_lists: Arc<Vec<controls::List>>,
+    /// Stick measurement running (Input > Keyboard & mouse).
+    measuring: Option<Measuring>,
+    /// Its result, shown over the picture until a time (ns).
+    measure_note: Option<(String, u64)>,
+    /// When Enter last sent the wake signal (ns).
+    wake_sent: Option<u64>,
+    /// The console is paired but not connected, with this window focused,
+    /// since then (ns): the "Press Enter" hint shows for a while.
+    waiting_since: Option<u64>,
+    /// Banner text last drawn (to repaint on changes when no video arrives).
+    banner_text: Option<String>,
     /// The main window has keyboard focus (keyboard/mouse capture follows it).
     focused: bool,
     /// Pointer hidden because keyboard/mouse are captured.
@@ -506,6 +528,164 @@ impl App {
             .or_else(|| self.pget(key))
     }
 
+    /// This game's measured stick response. Not inherited from another game.
+    fn stick_response(&self) -> Option<response::Response> {
+        response::Response::decode(&self.settings.get::<String>(&format!("g:{}:stick_response", self.game()))?)
+    }
+
+    fn start_measuring(&mut self) {
+        let Some(st) = self.pad().and_then(|c| c.stats()) else { return };
+        let why = if !st.connected {
+            Some("Connect to the console first (Input > Send to console)")
+        } else if !st.kbm.calibrate {
+            Some("Needs the updated bridge service: run ./install.sh --service")
+        } else if self.last_format.is_none() {
+            Some("No picture to measure")
+        } else {
+            None
+        };
+        if let Some(w) = why {
+            self.note_measure(w.into());
+            return;
+        }
+        log::info!("measuring the stick response of {}", self.game());
+        self.measure_note = None;
+        // The keyboard stays with LookinGlass, so Esc cancels.
+        self.pad_cmd("release");
+        self.measuring = Some(Measuring { sweep: Default::default(), game: self.game(), generation: None, was_released: st.kbm.released });
+    }
+
+    fn note_measure(&mut self, text: String) {
+        log::info!("stick measurement: {text}");
+        self.measure_note = Some((text, now_ns() + 12_000_000_000));
+    }
+
+    /// Let go of the stick and leave measuring mode.
+    fn end_measuring(&mut self) -> Option<Measuring> {
+        let m = self.measuring.take()?;
+        self.pad_cmd("stick");
+        if !m.was_released {
+            self.pad_cmd("capture");
+        }
+        // Kept for looking into bad results.
+        if let Some(p) = summary_path() {
+            let name: String = m.game.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
+            let p = p.with_file_name(format!("stick-{name}.txt"));
+            if let Err(e) = p.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&p, m.sweep.log())) {
+                log::warn!("can't write {}: {e}", p.display());
+            }
+        }
+        Some(m)
+    }
+
+    fn cancel_measuring(&mut self, why: &str) {
+        if self.end_measuring().is_some() {
+            self.note_measure(format!("Stick measurement stopped: {why}"));
+        }
+    }
+
+    /// One captured frame for the running measurement.
+    fn measure_frame(&mut self, f: &capture::Frame) {
+        let game = self.game();
+        let connected = self.pad().and_then(|c| c.stats()).is_some_and(|s| s.connected);
+        let Some(m) = self.measuring.as_mut() else { return };
+        if !connected {
+            return self.cancel_measuring("the console disconnected");
+        }
+        if m.game != game {
+            return self.cancel_measuring("the game profile changed");
+        }
+        if *m.generation.get_or_insert(f.generation) != f.generation {
+            return self.cancel_measuring("the capture restarted");
+        }
+        let Some(g) = calibrate::Gray::from_frame(f) else {
+            return self.cancel_measuring("the picture is too small");
+        };
+        match m.sweep.frame(g, f.t_capture as f64 / 1e9) {
+            calibrate::Step::Wait => {}
+            calibrate::Step::Hold((x, y), ms) => {
+                let sent = self.pad().is_some_and(|c| c.send(serde_json::json!({ "cmd": "stick", "x": x, "y": y, "ms": ms })));
+                if !sent {
+                    self.cancel_measuring("the bridge service went away");
+                }
+            }
+            calibrate::Step::Done(r) => {
+                let shape = match (&r, self.end_measuring()) {
+                    (Ok(r), Some(m)) => m.sweep.shape_known(r),
+                    _ => false,
+                };
+                match r {
+                    Ok(r) => {
+                        self.settings.set(&format!("g:{game}:stick_response"), r.encode());
+                        self.settings.save();
+                        self.note_measure(format!(
+                            "Stick response measured for {game}: dead zone {:.0}%, full speed from {:.0}%{}. Saved; the mouse uses it now.",
+                            r.deadzone() * 100.0,
+                            r.full_at() * 100.0,
+                            if shape {
+                                format!(", vertical speed {:.0}%, {}", r.y * 100.0, if r.axial { "separate axes" } else { "round" })
+                            } else {
+                                "; vertical and diagonal couldn't be measured".into()
+                            }
+                        ));
+                    }
+                    Err(e) => self.note_measure(format!("{e}. Nothing was changed.")),
+                }
+            }
+        }
+    }
+
+    /// Message over the picture while measuring (with its progress) or after.
+    fn banner(&mut self) -> Option<(String, Option<f32>)> {
+        if let Some(m) = &self.measuring {
+            return Some((
+                format!("Measuring the stick response ({:.0}% tilt). Don't touch the controller; Esc cancels.", m.sweep.stick().0.hypot(m.sweep.stick().1) * 100.0),
+                Some(m.sweep.progress()),
+            ));
+        }
+        let now = now_ns();
+        if self.measure_note.as_ref().is_some_and(|n| now > n.1) {
+            self.measure_note = None;
+        }
+        if let Some(n) = &self.measure_note {
+            return Some((n.0.clone(), None));
+        }
+        let st = self.pad().and_then(|c| c.stats())?;
+        if st.state != "waiting" || !self.focused {
+            self.waiting_since = None;
+            if st.state == "connected" {
+                self.wake_sent = None;
+            }
+            return None;
+        }
+        let since = *self.waiting_since.get_or_insert(now);
+        match self.wake_sent {
+            // The service sends the wake signal for 10 s.
+            Some(t) if now - t < 10_000_000_000 => Some(("Waking the Switch 2…".into(), None)),
+            _ if now - since < 15_000_000_000 => Some(("Press Enter to wake or connect the Switch 2".into(), None)),
+            _ => None,
+        }
+    }
+
+    /// Enter while the console isn't connected: wake / connect it, like
+    /// pressing a controller button (switching sending on if it's off).
+    fn wake_console(&mut self) {
+        let Some(st) = self.pad().and_then(|c| c.stats()) else { return };
+        match wake_commands(&st) {
+            Ok(cmds) => {
+                for c in cmds {
+                    self.pad_cmd(c);
+                }
+                if !cmds.is_empty() {
+                    self.wake_sent = Some(now_ns());
+                    // If it doesn't answer, the hint comes back.
+                    self.waiting_since = None;
+                }
+            }
+            Err(why) => self.measure_note = Some((why.into(), now_ns() + 6_000_000_000)),
+        }
+    }
+
     /// Control list of this game: the chosen one ("none" = no list), else one
     /// that fits the game's name. Not inherited from another game.
     fn controls_id(&self) -> String {
@@ -544,6 +724,7 @@ impl App {
             mouse_invert_y: self.gget("mouse_invert_y").unwrap_or(false),
             mouse_curve: self.gget("mouse_game_curve").unwrap_or(1.0),
             mouse_catchup_ms: self.gget("mouse_catchup_ms").unwrap_or(12.0),
+            response: self.stick_response(),
             mouse_max_owed: self.gget("mouse_max_owed").unwrap_or(0.5),
             controls: self.controls_id(),
             names: self.settings.get::<String>(&format!("g:{}:names", self.game())).map_or_else(Default::default, |n| controls::decode_names(&n)),
@@ -580,6 +761,7 @@ impl App {
             "stick_curve": i.mouse_curve,
             "stick_catchup_ms": i.mouse_catchup_ms,
             "stick_max_owed": i.mouse_max_owed,
+            "stick_response": i.response.as_ref().map_or_else(String::new, |r| r.encode()),
             "bindings": keymap::encode(&i.bindings),
         });
         let key = (c.generation(), format!("{opts}{kbm}"));
@@ -1136,6 +1318,11 @@ impl App {
                 self.shader_tried = shader;
             }
         }
+        let banner = self.banner();
+        self.banner_text = banner.as_ref().map(|b| b.0.clone());
+        if let Some(o) = self.overlay.as_mut() {
+            o.set_banner_visible(banner.is_some());
+        }
         let Some(w) = self.window() else { return };
         if !self.overlay.as_ref().is_some_and(|o| o.wants_frame()) {
             return;
@@ -1156,6 +1343,7 @@ impl App {
             perf_level: self.perf_level(),
             controller_level: self.controller_level(),
             input: self.input_info(),
+            banner,
             devices: self.device_menu(),
             menu_bar: self.menu_bar_shown(),
             hdr_setting: self.hdr_setting(),
@@ -1300,6 +1488,11 @@ impl App {
             InputRecenter => self.pad_cmd("recenter"),
             InputIdentify => self.pad_cmd("identify"),
             SetGame(k, v) => self.gset(k, v),
+            MeasureStick => self.start_measuring(),
+            ForgetStick => {
+                self.settings.remove(&format!("g:{}:stick_response", self.game()));
+                self.settings.save();
+            }
             SelectGame(g) => {
                 self.settings.set("game", &g);
                 self.settings.save();
@@ -1315,8 +1508,8 @@ impl App {
                             None => self.settings.remove(&key), // left by a removed game
                         }
                     }
-                    // Button names belong to one game: never copied.
-                    for k in ["controls", "names"] {
+                    // Button names and the measured stick response belong to one game: never copied.
+                    for k in ["controls", "names", "stick_response"] {
                         self.settings.remove(&format!("g:{name}:{k}"));
                     }
                     let mut list: Vec<String> = self.games().into_iter().skip(1).collect();
@@ -1551,6 +1744,9 @@ impl App {
     fn on_frame(&mut self, el: &ActiveEventLoop) {
         let Some(frame) = self.mailbox.take() else { return };
         let t_take = now_ns();
+        if self.measuring.is_some() {
+            self.measure_frame(&frame);
+        }
         self.run_overlay(el);
         let sync = self.av_sync();
         let Some(r) = self.renderer.as_mut() else { return };
@@ -1794,6 +1990,17 @@ impl ApplicationHandler<UserEvent> for App {
         if let WindowEvent::Focused(f) = ev {
             self.focused = f;
             self.send_focus(true);
+            if !f {
+                self.cancel_measuring("LookinGlass lost focus");
+            }
+        }
+        if self.measuring.is_some() {
+            if let WindowEvent::KeyboardInput { event, .. } = &ev {
+                if event.state == ElementState::Pressed && event.logical_key == Key::Named(NamedKey::Escape) {
+                    self.cancel_measuring("cancelled");
+                    return;
+                }
+            }
         }
         let video_idle = now_ns().saturating_sub(self.last_present_ns) > 100_000_000;
         // `menu_keys`: the open menu is using the keyboard, so our shortcuts
@@ -1934,6 +2141,9 @@ impl ApplicationHandler<UserEvent> for App {
                         let on = self.pad().and_then(|c| c.stats()).is_some_and(|s| s.enabled);
                         self.apply(el, overlay::MenuAction::InputSend(!on));
                     }
+                    Key::Named(NamedKey::Enter) if !self.mods.control_key() && !self.mods.super_key() && !self.mods.shift_key() => {
+                        self.wake_console()
+                    }
                     Key::Named(NamedKey::ArrowUp) => self.nudge_volume(0.05),
                     Key::Named(NamedKey::ArrowDown) => self.nudge_volume(-0.05),
                     Key::Character("r") => {
@@ -1964,6 +2174,19 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         let now = now_ns();
+        // Without video nothing else repaints the banner.
+        if now.saturating_sub(self.last_present_ns) > 100_000_000 {
+            let text = self.banner().map(|b| b.0);
+            if text != self.banner_text {
+                if let Some(o) = self.overlay.as_mut() {
+                    o.set_banner_visible(text.is_some());
+                }
+                if let Some(w) = self.window() {
+                    w.request_redraw();
+                }
+                self.banner_text = text;
+            }
+        }
         if let Some(d) = self.args.duration {
             if self.start_ns > 0 && now - self.start_ns > (d * 1e9) as u64 {
                 el.exit();
@@ -2229,6 +2452,19 @@ fn summary_path() -> Option<std::path::PathBuf> {
     Some(dir.join("last-run.txt"))
 }
 
+/// Service commands that wake or connect the console (none if it's connected).
+fn wake_commands(st: &controller::ControllerStats) -> Result<&'static [&'static str], &'static str> {
+    if !st.bonded {
+        Err("Pair the Switch 2 first (Input > Console > Pair new console)")
+    } else if st.state == "connected" || st.state == "connecting" {
+        Ok(&[])
+    } else if st.enabled {
+        Ok(&["wake"])
+    } else {
+        Ok(&["enable", "wake"])
+    }
+}
+
 /// Settings that belong to a game profile (copied when adding a game).
 const GAME_KEYS: [&str; 16] = [
     "bindings",
@@ -2313,6 +2549,11 @@ fn main() -> Result<()> {
         panels: Vec::new(),
         control_lists: Arc::new(controls::load(settings::controls_dir().as_deref())),
         focused: true,
+        measuring: None,
+        measure_note: None,
+        wake_sent: None,
+        waiting_since: None,
+        banner_text: None,
         kbm_cursor_hidden: false,
         last_focus_sent: None,
         pad_sent: None,
@@ -2372,4 +2613,19 @@ fn main() -> Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enter_wakes_only_a_paired_disconnected_console() {
+        let st = |bonded, enabled, state: &str| controller::ControllerStats { bonded, enabled, state: state.into(), ..Default::default() };
+        assert_eq!(wake_commands(&st(true, true, "waiting")).unwrap(), ["wake"]);
+        assert_eq!(wake_commands(&st(true, false, "off")).unwrap(), ["enable", "wake"]);
+        assert!(wake_commands(&st(true, true, "connected")).unwrap().is_empty());
+        assert!(wake_commands(&st(true, true, "connecting")).unwrap().is_empty());
+        assert!(wake_commands(&st(false, false, "off")).is_err());
+    }
 }

@@ -1,0 +1,942 @@
+//! Measuring a game's stick response from the picture (Input > Keyboard &
+//! mouse > Measure stick response): hold the right stick at a series of
+//! deflections, track how fast the picture moves at each, and fit a
+//! `Response`. Short vertical and diagonal pushes then tell the vertical speed
+//! and whether the game treats the stick's axes separately. Only ratios to
+//! full tilt matter, so no knowledge of the game is needed.
+
+use crate::capture::{Frame, PixelFormat};
+use crate::response::{Response, STILL};
+use std::collections::HashMap;
+
+// ------------------------------------------------------------ picture motion
+
+/// Small greyscale image of the part of the picture that is tracked.
+pub struct Gray {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<f32>,
+}
+
+const W: usize = 480;
+/// Square cells for a 16:9 picture.
+const H: usize = 156;
+/// Part of the picture used, top to bottom: the upper two thirds, below the
+/// top edge. The character and the HUD's bottom corners are mostly outside.
+const TOP: f32 = 0.08;
+const BOTTOM: f32 = 0.66;
+
+impl Gray {
+    /// Box-averaged luma (horizontally exact, every few rows vertically).
+    pub fn from_frame(f: &Frame) -> Option<Self> {
+        Self::from_bytes(f.data.bytes(), f.format.width as usize, f.format.height as usize, f.format.stride as usize, f.format.pixel)
+    }
+
+    pub fn from_bytes(d: &[u8], fw: usize, fh: usize, stride: usize, pixel: PixelFormat) -> Option<Self> {
+        if fw < W || fh < 2 * H || d.len() < stride * fh {
+            return None;
+        }
+        // Byte step and offset of the luma-like channel (green for BGR).
+        let (step, off) = match pixel {
+            PixelFormat::Yuyv => (2, 0),
+            PixelFormat::Bgr24 => (3, 1),
+        };
+        let mut px = vec![0.0; W * H];
+        for y in 0..H {
+            let fy = fh as f32 * (TOP + (BOTTOM - TOP) * (y as f32 + 0.5) / H as f32);
+            let row = &d[fy as usize * stride..][..fw * step];
+            for x in 0..W {
+                let (a, b) = (x * fw / W, (x + 1) * fw / W);
+                let mut s = 0u32;
+                for p in row[a * step + off..b * step].iter().step_by(step) {
+                    s += *p as u32;
+                }
+                px[y * W + x] = s as f32 / (b - a) as f32;
+            }
+        }
+        Some(Self { w: W, h: H, px })
+    }
+}
+
+const BW: usize = 40;
+const BH: usize = 24;
+/// Assumed focal length (cells, ~77° wide). Turning moves the picture's edges
+/// faster than its middle; shifts are converted to angles with this so that
+/// which blocks match doesn't matter. It needn't be exact.
+const FOCAL: f32 = 300.0;
+/// Picture row (cells from the tracked part's top) of the optical centre.
+const MID_Y: f32 = (0.5 - TOP) / (BOTTOM - TOP) * H as f32;
+
+/// Shift `d` of something `x` cells from the middle, as the turn that causes
+/// it (in cells at the middle of the picture), and back.
+fn turn(x: f32, d: f32) -> f32 {
+    (((x + d) / FOCAL).atan() - (x / FOCAL).atan()) * FOCAL
+}
+fn shift_at(x: f32, turn: f32) -> f32 {
+    ((x / FOCAL).atan() + turn / FOCAL).tan() * FOCAL - x
+}
+
+/// Quarter-size copy, for finding large shifts.
+fn quarter(g: &Gray) -> Gray {
+    let (w, h) = (g.w / 4, g.h / 4);
+    let mut px = vec![0.0; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut s = 0.0;
+            for yy in 0..4 {
+                s += g.px[(y * 4 + yy) * g.w + x * 4..][..4].iter().sum::<f32>();
+            }
+            px[y * w + x] = s / 16.0;
+        }
+    }
+    Gray { w, h, px }
+}
+
+/// Largest shift found, in quarter-size cells.
+const CX: i32 = 15;
+const CY: i32 = 8;
+
+/// Rough shift of the whole picture (cells), from quarter-size images.
+fn coarse(a: &Gray, b: &Gray) -> Option<(f32, f32)> {
+    let (x0, x1) = (CX as usize, a.w - CX as usize);
+    let (y0, y1) = (CY as usize, a.h - CY as usize);
+    let n = ((x1 - x0) * (y1 - y0)) as f32;
+    let (mut sa, mut saa) = (0.0f32, 0.0f32);
+    for y in y0..y1 {
+        for v in &a.px[y * a.w + x0..y * a.w + x1] {
+            sa += v;
+            saa += v * v;
+        }
+    }
+    let va = saa - sa * sa / n;
+    if va / n < 4.0 {
+        return None;
+    }
+    let mut best = (-1.0f32, 0, 0);
+    for dy in -CY..=CY {
+        for dx in -CX..=CX {
+            let (mut sb, mut sbb, mut sab) = (0.0f32, 0.0f32, 0.0f32);
+            for y in y0..y1 {
+                let ra = &a.px[y * a.w + x0..y * a.w + x1];
+                let o = (y as i32 + dy) as usize * b.w + (x0 as i32 + dx) as usize;
+                for (p, q) in ra.iter().zip(&b.px[o..o + ra.len()]) {
+                    sb += q;
+                    sbb += q * q;
+                    sab += p * q;
+                }
+            }
+            let vb = sbb - sb * sb / n;
+            let c = if vb <= 1.0 { -1.0 } else { (sab - sa * sb / n) / (va * vb).sqrt() };
+            if c > best.0 {
+                best = (c, dx, dy);
+            }
+        }
+    }
+    (best.0 > 0.4).then_some((best.1 as f32 * 4.0, best.2 as f32 * 4.0))
+}
+
+/// Blocks of the picture that don't move with the camera (HUD): how often each
+/// stood still while the rest moved.
+#[derive(Default)]
+struct Mask(HashMap<(usize, usize), (u32, u32)>);
+
+impl Mask {
+    fn fixed(&self, b: (usize, usize)) -> bool {
+        self.0.get(&b).is_some_and(|(still, seen)| *still >= 6 && *still * 2 > *seen)
+    }
+}
+
+/// Turn from `a` to `b` (cells, x and y): blocks of `a` are looked for in `b`
+/// around the guessed turn, and the median of those that match is returned.
+fn match_turn(a: &Gray, b: &Gray, guess: (f32, f32), mask: &mut Mask) -> Option<(f32, f32)> {
+    let mut found: Vec<((usize, usize), f32, f32)> = Vec::new();
+    for by in 0..a.h / BH {
+        // The middle 3/4.
+        for bx in 3..2 * a.w / BW - 4 {
+            let (x0, y0) = (bx * BW / 2, by * BH);
+            if mask.fixed((x0, y0)) {
+                continue;
+            }
+            let (cx, cy) = ((x0 + BW / 2) as f32 - a.w as f32 / 2.0, (y0 + BH / 2) as f32 - MID_Y);
+            let around = (shift_at(cx, guess.0).round() as i32, shift_at(cy, guess.1).round() as i32);
+            if let Some((dx, dy)) = block_shift(a, b, x0, y0, around) {
+                found.push(((x0, y0), turn(cx, dx), turn(cy, dy)));
+            }
+        }
+    }
+    if found.len() < 6 {
+        return None;
+    }
+    let median = |mut v: Vec<f32>| {
+        v.sort_by(f32::total_cmp);
+        v[v.len() / 2]
+    };
+    let (mx, my) = (median(found.iter().map(|f| f.1).collect()), median(found.iter().map(|f| f.2).collect()));
+    // Most blocks have to agree with the median, or it isn't one camera move.
+    let tol = 0.6 + 0.25 * mx.hypot(my);
+    let near: Vec<_> = found.iter().filter(|f| (f.1 - mx).hypot(f.2 - my) <= tol).collect();
+    if near.len() * 2 < found.len() || near.len() < 6 {
+        return None;
+    }
+    let n = near.len() as f32;
+    Some((near.iter().map(|f| f.1).sum::<f32>() / n, near.iter().map(|f| f.2).sum::<f32>() / n))
+}
+
+/// While the picture moves a lot: which blocks stay exactly where they were?
+fn vote(a: &Gray, b: &Gray, mask: &mut Mask) {
+    for by in 0..a.h / BH {
+        for bx in 3..2 * a.w / BW - 4 {
+            let (x0, y0) = (bx * BW / 2, by * BH);
+            if let Some(c) = zncc(a, b, x0, y0, 0, 0) {
+                let e = mask.0.entry((x0, y0)).or_default();
+                e.1 += 1;
+                e.0 += (c > 0.9) as u32;
+            }
+        }
+    }
+}
+
+/// Correlation of a block with the other image, shifted. None: nothing to see.
+fn zncc(a: &Gray, b: &Gray, x0: usize, y0: usize, dx: i32, dy: i32) -> Option<f32> {
+    let (x1, y1) = (x0 as i32 + dx, y0 as i32 + dy);
+    if x1 < 0 || y1 < 0 || x1 as usize + BW > b.w || y1 as usize + BH > b.h {
+        return None;
+    }
+    let n = (BW * BH) as f32;
+    let (mut sa, mut saa, mut sb, mut sbb, mut sab) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for y in 0..BH {
+        let ra = &a.px[(y0 + y) * a.w + x0..][..BW];
+        let rb = &b.px[(y1 as usize + y) * b.w + x1 as usize..][..BW];
+        for (p, q) in ra.iter().zip(rb) {
+            sa += p;
+            saa += p * p;
+            sb += q;
+            sbb += q * q;
+            sab += p * q;
+        }
+    }
+    let (va, vb) = (saa - sa * sa / n, sbb - sb * sb / n);
+    // Flat blocks (sky, walls) say nothing.
+    (va / n >= 9.0 && vb > 1.0).then(|| (sab - sa * sb / n) / (va * vb).sqrt())
+}
+
+/// Search radius around the guess.
+const R: i32 = 4;
+
+fn block_shift(a: &Gray, b: &Gray, x0: usize, y0: usize, (gx, gy): (i32, i32)) -> Option<(f32, f32)> {
+    const N: usize = (2 * R + 1) as usize;
+    let mut s = [[-1.0f32; N]; N];
+    let mut best = (-1.0f32, 0usize, 0usize);
+    for j in 0..N {
+        for i in 0..N {
+            let Some(c) = zncc(a, b, x0, y0, gx + i as i32 - R, gy + j as i32 - R) else { continue };
+            s[j][i] = c;
+            if c > best.0 {
+                best = (c, i, j);
+            }
+        }
+    }
+    let (c, i, j) = best;
+    if c < 0.8 || i == 0 || j == 0 || i + 1 == N || j + 1 == N {
+        return None;
+    }
+    let (l, r, u, d) = (s[j][i - 1], s[j][i + 1], s[j - 1][i], s[j + 1][i]);
+    if l.min(r).min(u).min(d) <= -1.0 {
+        return None;
+    }
+    // Too flat in one direction to place (a lone horizontal or vertical edge).
+    if c - l.max(r) < 0.0005 && c - l.min(r) < 0.002 || c - u.max(d) < 0.0005 && c - u.min(d) < 0.002 {
+        return None;
+    }
+    let sub = |l: f32, r: f32| {
+        let den = l - 2.0 * c + r;
+        if den < -1e-6 { (0.5 * (l - r) / den).clamp(-0.5, 0.5) } else { 0.0 }
+    };
+    Some(((gx + i as i32 - R) as f32 + sub(l, r), (gy + j as i32 - R) as f32 + sub(u, d)))
+}
+
+type P = (f64, f64);
+
+/// Accumulated picture position. Compares with a reference frame up to 0.3 s
+/// old while the picture stays near it, so slow movement isn't lost in
+/// per-frame noise.
+#[derive(Default)]
+pub struct Tracker {
+    /// Image, its quarter, position and time.
+    reference: Option<(Gray, Gray, P, f64)>,
+    pos: P,
+    vel: P,
+    last_t: f64,
+    mask: Mask,
+}
+
+impl Tracker {
+    /// New frame at time `t` (s): (position, tracked). When the match fails
+    /// the position is carried on at the last speed and `tracked` is false.
+    pub fn push(&mut self, g: Gray, t: f64) -> (P, bool) {
+        let dt = (t - self.last_t).max(0.0);
+        self.last_t = t;
+        let q = quarter(&g);
+        let Some((rg, rq, base, rt)) = &self.reference else {
+            self.reference = Some((g, q, self.pos, t));
+            return (self.pos, true);
+        };
+        let (base, rt) = (*base, *rt);
+        let guess = ((self.pos.0 - base.0) as f32, (self.pos.1 - base.1) as f32);
+        let next = (guess.0 + (self.vel.0 * dt) as f32, guess.1 + (self.vel.1 * dt) as f32);
+        // The rough whole-picture shift can't get stuck on a wrong guess; the
+        // last speed is the fallback.
+        let m = coarse(rq, &q)
+            .and_then(|c| match_turn(rg, &g, c, &mut self.mask))
+            .or_else(|| match_turn(rg, &g, next, &mut self.mask))
+            .or_else(|| match_turn(rg, &g, guess, &mut self.mask));
+        match m {
+            Some((dx, dy)) => {
+                let moved = dx.hypot(dy);
+                if (7.0..40.0).contains(&moved) {
+                    vote(rg, &g, &mut self.mask);
+                }
+                let pos = (base.0 + dx as f64, base.1 + dy as f64);
+                if dt > 0.0 {
+                    self.vel = ((pos.0 - self.pos.0) / dt, (pos.1 - self.pos.1) / dt);
+                }
+                self.pos = pos;
+                if moved > 10.0 || t - rt > 0.3 {
+                    self.reference = Some((g, q, pos, t));
+                }
+                (pos, true)
+            }
+            None => {
+                self.pos = (self.pos.0 + self.vel.0 * dt, self.pos.1 + self.vel.1 * dt);
+                self.reference = Some((g, q, self.pos, t));
+                (self.pos, false)
+            }
+        }
+    }
+}
+
+/// One frame of the measurement.
+#[derive(Clone, Copy)]
+pub struct Sample {
+    t: f64,
+    stick: (f32, f32),
+    pos: P,
+    ok: bool,
+}
+
+/// Velocity (per second) over a run, None if too much couldn't be tracked.
+fn speed(run: &[Sample]) -> Option<P> {
+    let bad = run.iter().filter(|s| !s.ok).count();
+    if run.len() < 8 || bad * 5 > run.len() {
+        return None;
+    }
+    let n = run.len() as f64;
+    let mean = |f: &dyn Fn(&Sample) -> f64| run.iter().map(f).sum::<f64>() / n;
+    let (mt, mx, my) = (mean(&|s| s.t), mean(&|s| s.pos.0), mean(&|s| s.pos.1));
+    let (mut nx, mut ny, mut den) = (0.0, 0.0, 0.0);
+    for s in run {
+        nx += (s.t - mt) * (s.pos.0 - mx);
+        ny += (s.t - mt) * (s.pos.1 - my);
+        den += (s.t - mt) * (s.t - mt);
+    }
+    if den <= 0.0 {
+        return None;
+    }
+    // A single wrong match is a jump, which bends the regression: the median of
+    // short slopes doesn't see it (but is coarser).
+    let k = (run.len() / 5).clamp(4, 8);
+    let med = |f: &dyn Fn(&Sample) -> f64| {
+        let mut v: Vec<f64> = run.windows(k + 1).map(|w| (f(&w[k]) - f(&w[0])) / (w[k].t - w[0].t).max(1e-3)).collect();
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let pick = |r: f64, m: f64| if (r - m).abs() > 1.5 + 0.04 * m.abs() { m } else { r };
+    Some((pick(nx / den, med(&|s| s.pos.0)), pick(ny / den, med(&|s| s.pos.1))))
+}
+
+// --------------------------------------------------------------------- sweep
+
+/// Time for the press to reach the game, the camera to reach its speed and the
+/// picture to come back, then the time measured (s).
+const SETTLE: f64 = 0.55;
+const MEASURE: f64 = 0.7;
+/// Bisection steps to pin down the edge of the dead zone.
+const REFINE: usize = 4;
+/// Vertical and diagonal pushes: short, so the camera doesn't reach its limit.
+const PUSH: f64 = 0.35;
+const REST: f64 = 0.6;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// Hold the stick here, for at most this many ms.
+    Hold((f32, f32), u64),
+    /// Nothing to change.
+    Wait,
+    Done(Result<Response, String>),
+}
+
+/// The measurement: feed every frame, do what `Step` says.
+pub struct Sweep {
+    tracker: Tracker,
+    /// Deflections still to measure (last first).
+    todo: Vec<f32>,
+    total: usize,
+    done: usize,
+    cur: f32,
+    /// Direction now: +1 right first, then -1.
+    dir: f32,
+    since: Option<f64>,
+    right: f64,
+    /// (deflection, speed, right, left), cells/s.
+    results: Vec<(f32, f64, f64, f64)>,
+    refined: usize,
+    /// First full tilt right and left: learns the HUD, not counted.
+    warm_up: bool,
+    retried: bool,
+    lost: usize,
+    /// Short pushes still to do (last first), the stage of the current one
+    /// (0 rest before, 1 push, 2 push back, 3 rest after) and its two starts.
+    pushes: Vec<(f32, f32)>,
+    push: Option<((f32, f32), u8, f64, f64)>,
+    /// (stick, velocity) of the short pushes, right/up positive.
+    push_results: Vec<((f32, f32), P)>,
+    stick: (f32, f32),
+    /// Every frame.
+    trace: Vec<Sample>,
+    finished: bool,
+}
+
+impl Default for Sweep {
+    fn default() -> Self {
+        let mut todo: Vec<f32> = vec![1.0, 0.0];
+        todo.extend((1..=19).map(|i| i as f32 * 0.05));
+        todo.push(1.0);
+        todo.reverse();
+        // Vertical then diagonal, each also the other way round first.
+        let mut pushes: Vec<(f32, f32)> = Vec::new();
+        for (x, y) in [(0.0, 0.5), (0.0, 0.65), (0.5, 0.5), (0.6, 0.6)] {
+            pushes.extend([(x, y), (-x, -y)]);
+        }
+        pushes.reverse();
+        Self {
+            tracker: Tracker::default(),
+            cur: todo.pop().unwrap(),
+            total: todo.len() + 1 + REFINE + pushes.len(),
+            todo,
+            done: 0,
+            dir: 1.0,
+            since: None,
+            right: 0.0,
+            results: Vec::new(),
+            refined: 0,
+            warm_up: true,
+            retried: false,
+            lost: 0,
+            pushes,
+            push: None,
+            push_results: Vec::new(),
+            stick: (0.0, 0.0),
+            trace: Vec::new(),
+            finished: false,
+        }
+    }
+}
+
+impl Sweep {
+    /// 0..1
+    pub fn progress(&self) -> f32 {
+        ((self.done as f32 + if self.dir < 0.0 { 0.5 } else { 0.0 }) / self.total as f32).min(1.0)
+    }
+
+    pub fn stick(&self) -> (f32, f32) {
+        self.stick
+    }
+
+    fn hold(&mut self, x: f32, y: f32) -> Step {
+        self.stick = (x, y);
+        Step::Hold((x, y), 2000)
+    }
+
+    /// The first full-tilt speed (cells/s).
+    fn full(&self) -> f64 {
+        self.results.iter().find(|r| r.0 == 1.0).map_or(0.0, |r| r.1)
+    }
+
+    /// Speed that counts as moving: above what standing still measured.
+    fn moving(&self) -> f64 {
+        let still = self.results.iter().find(|r| r.0 == 0.0).map_or(0.0, |r| r.1.abs().max(r.2.abs()).max(r.3.abs()));
+        (3.0 * still).max(STILL as f64 * self.full())
+    }
+
+    /// Stick to picture delay: first full tilt until the picture moved.
+    fn lag(&self) -> f64 {
+        let Some(a) = self.trace.iter().position(|s| s.stick.0 == 1.0) else { return 0.12 };
+        let (t0, p0) = (self.trace[a].t, self.trace[a].pos.0);
+        let m = self.trace[a..].iter().find(|s| (s.pos.0 - p0).abs() > 3.0);
+        m.map_or(0.12, |s| (s.t - t0).clamp(0.03, 0.4))
+    }
+
+    /// Samples in (from, to].
+    fn between(&self, from: f64, to: f64) -> Vec<Sample> {
+        self.trace.iter().copied().filter(|s| s.t > from && s.t <= to).collect()
+    }
+
+    fn fail(&mut self, why: &str) -> Step {
+        self.finished = true;
+        Step::Done(Err(why.into()))
+    }
+
+    pub fn frame(&mut self, g: Gray, t: f64) -> Step {
+        if self.finished {
+            return Step::Wait;
+        }
+        let (pos, ok) = self.tracker.push(g, t);
+        self.trace.push(Sample { t, stick: self.stick, pos, ok });
+        if self.push.is_some() {
+            return self.pushing(t);
+        }
+        let Some(t0) = self.since else {
+            self.since = Some(t);
+            return self.hold(self.cur, 0.0);
+        };
+        if t - t0 < SETTLE + MEASURE {
+            return Step::Wait;
+        }
+        let v = speed(&self.between(t0 + SETTLE, t));
+        self.since = Some(t);
+        let Some((v, _)) = v else { return self.again_or_skip() };
+        if self.dir > 0.0 {
+            self.right = v;
+            self.dir = -1.0;
+            return self.hold(-self.cur, 0.0);
+        }
+        let r = (self.cur, (self.right - v).abs() / 2.0, self.right, v);
+        if self.results.is_empty() && (r.1 < 10.0 || r.2 * r.3 > 0.0) {
+            return self.fail("The camera didn't turn. Be in the game, where the right stick turns the camera, and try again");
+        }
+        if self.warm_up {
+            self.warm_up = false;
+            self.dir = 1.0;
+            return self.hold(self.cur, 0.0);
+        }
+        // Left and right should match; if not, the tracking slipped.
+        let diff = (self.right + v).abs();
+        let allowed = if self.retried { 0.5 } else { 0.12 };
+        if diff > allowed * r.1 && diff > 0.004 * self.full() && self.cur > 0.0 {
+            return self.again_or_skip();
+        }
+        self.results.push(r);
+        self.next()
+    }
+
+    /// The current deflection couldn't be measured: once more, else leave it out.
+    fn again_or_skip(&mut self) -> Step {
+        self.lost += 1;
+        if !self.retried {
+            self.retried = true;
+            self.dir = 1.0;
+            return self.hold(self.cur, 0.0);
+        }
+        if self.results.is_empty() || self.lost > 20 {
+            return self.fail("Couldn't follow the picture. Face a detailed view in an open place, with nothing moving, and try again");
+        }
+        self.next()
+    }
+
+    fn next(&mut self) -> Step {
+        self.dir = 1.0;
+        self.retried = false;
+        self.done += 1;
+        if let Some(c) = self.todo.pop() {
+            self.cur = c;
+            return self.hold(c, 0.0);
+        }
+        // Bisect between the largest still and the smallest moving deflection.
+        let (still, moves) = self.edge(self.moving());
+        if self.refined < REFINE && moves - still > 0.004 {
+            self.refined += 1;
+            self.cur = (still + moves) / 2.0;
+            return self.hold(self.cur, 0.0);
+        }
+        self.done = self.total - self.pushes.len();
+        let first = self.pushes.pop();
+        self.start_push(first)
+    }
+
+    fn start_push(&mut self, p: Option<(f32, f32)>) -> Step {
+        let Some(p) = p else {
+            self.push = None;
+            self.finished = true;
+            return Step::Done(self.fit());
+        };
+        self.push = Some((p, 0, self.trace.last().map_or(0.0, |s| s.t), 0.0));
+        self.hold(0.0, 0.0)
+    }
+
+    /// Push and back, resting before and after so neither blends into another.
+    fn pushing(&mut self, t: f64) -> Step {
+        let ((x, y), stage, since, start) = self.push.unwrap();
+        let len = if stage == 1 || stage == 2 { PUSH } else { REST };
+        if t - since < len {
+            return Step::Wait;
+        }
+        match stage {
+            0 => {
+                self.push = Some(((x, y), 1, t, t));
+                self.hold(x, y)
+            }
+            1 => {
+                self.push = Some(((x, y), 2, t, start));
+                self.hold(-x, -y)
+            }
+            2 => {
+                // The pushes began at `start` and `since`.
+                self.push = Some(((x, y), 3, t, start));
+                self.hold(0.0, 0.0)
+            }
+            _ => {
+                let lag = self.lag();
+                let from = |a: f64| speed(&self.between(a + lag + 0.06, a + lag + PUSH - 0.03));
+                // Second push started PUSH after the first (next frame).
+                let second = self.trace.iter().find(|s| s.t > start && s.stick == (-x, -y)).map_or(start + PUSH, |s| s.t);
+                if let (Some(a), Some(b)) = (from(start), from(second - 1.0 / 60.0)) {
+                    let sign = if x + y >= 0.0 { 0.5 } else { -0.5 };
+                    self.push_results.push(((x.abs(), y.abs()), ((a.0 - b.0) * sign, (a.1 - b.1) * sign)));
+                }
+                self.done += 1;
+                let next = self.pushes.pop();
+                self.start_push(next)
+            }
+        }
+    }
+
+    /// (largest deflection that stands still, smallest that moves above it).
+    fn edge(&self, thr: f64) -> (f32, f32) {
+        let moves = self.results.iter().filter(|r| r.1 > thr).map(|r| r.0).fold(1.0f32, f32::min);
+        let still = self.results.iter().filter(|r| r.0 < moves).map(|r| r.0).fold(0.0f32, f32::max);
+        (still, moves)
+    }
+
+    fn fit(&self) -> Result<Response, String> {
+        let fulls: Vec<f64> = self.results.iter().filter(|r| r.0 == 1.0).map(|r| r.1).collect();
+        if fulls.len() < 2 || self.results.len() < 14 {
+            return Err("Lost the picture too often to measure it. Try a more detailed view with nothing moving".into());
+        }
+        let (a, b) = (fulls[0], *fulls.last().unwrap());
+        if (a - b).abs() > 0.15 * a.max(b) {
+            return Err(format!(
+                "The same stick position turned at different speeds ({:.0}% apart), so the result isn't reliable. Try again from an open place, facing a distant view",
+                100.0 * (a - b).abs() / a.max(b)
+            ));
+        }
+        let thr = self.moving();
+        if thr > 0.1 * a {
+            return Err("The picture moves by itself too much here. Try a place where nothing is moving".into());
+        }
+        let m: Vec<(f32, f32)> = self.results.iter().map(|r| (r.0, if r.1 > thr { r.1 as f32 } else { 0.0 })).collect();
+        let mut r = Response::fit(&m).ok_or("The measured speeds don't form a usable response")?;
+        if let Some((y, axial)) = self.shape(&r) {
+            r.y = y;
+            r.axial = axial;
+        }
+        Ok(r)
+    }
+
+    /// Vertical speed (of horizontal) and whether the axes are separate, from
+    /// the short pushes. None if they weren't clear.
+    fn shape(&self, r: &Response) -> Option<(f32, bool)> {
+        let full = self.full() as f32;
+        let mid = |mut v: Vec<f32>| {
+            v.sort_by(f32::total_cmp);
+            (!v.is_empty()).then(|| (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0)
+        };
+        let of = |diag: bool| self.push_results.iter().filter(move |p| (p.0.0 > 0.0) == diag);
+        let y = mid(of(false).map(|((_, s), v)| v.1.abs() as f32 / (full * r.forward(*s))).collect())?;
+        // Sideways speed of a diagonal push: where between "each axis alone"
+        // (0) and "distance from the centre" (1) is it?
+        let d = mid(of(true)
+            .map(|((s, _), v)| {
+                let each = full * r.forward(*s);
+                let len = s * std::f32::consts::SQRT_2;
+                let round = full * r.forward(len) / std::f32::consts::SQRT_2;
+                if (round - each).abs() < 0.1 * each { f32::NAN } else { (v.0.abs() as f32 - each) / (round - each) }
+            })
+            .filter(|d| d.is_finite())
+            .collect())?;
+        log::info!("stick shape: vertical {y:.3}, diagonal {d:.2} (0 = separate axes, 1 = round)");
+        (0.2..=3.0).contains(&y).then_some((y, d < 0.5))
+    }
+
+    /// Whether the vertical and diagonal pushes gave an answer.
+    pub fn shape_known(&self, r: &Response) -> bool {
+        self.shape(r).is_some()
+    }
+
+    /// The measurement as text, for looking into bad results.
+    pub fn log(&self) -> String {
+        let mut s = String::from("# deflection speed right left (cells/s, 480 cells = picture width)\n");
+        for r in &self.results {
+            s += &format!("{:.4} {:.2} {:.2} {:.2}\n", r.0, r.1, r.2, r.3);
+        }
+        s += &format!("# lag {:.3} s, lost {}, HUD blocks {:?}\n# push x y: speed x y\n", self.lag(), self.lost, {
+            let mut v: Vec<_> = self.tracker.mask.0.keys().copied().filter(|b| self.tracker.mask.fixed(*b)).collect();
+            v.sort();
+            v
+        });
+        for ((x, y), v) in &self.push_results {
+            s += &format!("push {x:.2} {y:.2}: {:.1} {:.1}\n", v.0, v.1);
+        }
+        s += "# time stick x y position x y tracked\n";
+        for t in &self.trace {
+            s += &format!("{:.4} {:.3} {:.3} {:.3} {:.3} {}\n", t.t, t.stick.0, t.stick.1, t.pos.0, t.pos.1, t.ok as u8);
+        }
+        s
+    }
+}
+
+// --------------------------------------------------------------------- tests
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Random panorama (wraps sideways, 12 samples per degree).
+    struct World {
+        n: usize,
+        rows: usize,
+        px: Vec<f32>,
+    }
+
+    const PER_DEG: f64 = 12.0;
+
+    impl World {
+        fn new() -> Self {
+            let (n, rows) = ((360.0 * PER_DEG) as usize, (120.0 * PER_DEG) as usize);
+            let mut seed = 12345u32;
+            let mut rnd = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                (seed % 1000) as f32 / 1000.0
+            };
+            let mut px = vec![90.0f32; n * rows];
+            // Random boxes of many sizes, like distant scenery.
+            for _ in 0..30000 {
+                let (w, h) = (6 + (rnd() * 120.0) as usize, 6 + (rnd() * 90.0) as usize);
+                let (x, y, v) = ((rnd() * n as f32) as usize, (rnd() * rows as f32) as usize, 30.0 + rnd() * 190.0);
+                for yy in y..(y + h).min(rows) {
+                    for xx in x..x + w {
+                        px[yy * n + xx % n] = v;
+                    }
+                }
+            }
+            Self { n, rows, px }
+        }
+
+        /// Perspective view facing `yaw`, `pitch` degrees up, plus noise, HUD
+        /// in fixed places, a moving character, sky, and grass that changes.
+        fn view(&self, yaw: f64, pitch: f64, frame: u32, fov: f64) -> Gray {
+            let mut g = Gray { w: W, h: H, px: vec![0.0; W * H] };
+            let mid = W as f64 / 2.0;
+            let f = mid / (fov / 2.0).to_radians().tan();
+            let (sp, cp) = pitch.to_radians().sin_cos();
+            for y in 0..H {
+                let cy = -(y as f64 + 0.5 - MID_Y as f64) / f;
+                for x in 0..W {
+                    let cx = (x as f64 + 0.5 - mid) / f;
+                    // Camera ray to world: pitch about x, then yaw.
+                    let (fy, fz) = (cy * cp + sp, cp - cy * sp);
+                    let az = cx.atan2(fz).to_degrees() + yaw;
+                    let el = fy.atan2((cx * cx + fz * fz).sqrt()).to_degrees();
+                    let u = az.rem_euclid(360.0) * PER_DEG;
+                    let v = ((60.0 - el) * PER_DEG).clamp(0.0, self.rows as f64 - 2.0);
+                    let (iu, iv, tu, tv) = (u as usize, v as usize, u.fract() as f32, v.fract() as f32);
+                    let at = |r: usize, c: usize| self.px[r * self.n + c % self.n];
+                    let top = at(iv, iu) * (1.0 - tu) + at(iv, iu + 1) * tu;
+                    let bot = at(iv + 1, iu) * (1.0 - tu) + at(iv + 1, iu + 1) * tu;
+                    let mut p = top * (1.0 - tv) + bot * tv;
+                    if y > 125 {
+                        // Grass: partly scenery, partly changing every few frames.
+                        let h = ((x as u32 / 3 * 73 + y as u32 / 3 * 151 + frame / 8 * 7919).wrapping_mul(2654435761) >> 26) as f32;
+                        p = 0.5 * p + h;
+                    }
+                    if (190..290).contains(&x) && y > 90 {
+                        p = 60.0 + ((x * 7 + y * 13 + frame as usize / 6) % 40) as f32;
+                    }
+                    if (60..180).contains(&x) && y < 40 {
+                        p = if (x / 7 + y / 6) % 2 == 0 { 220.0 } else { 40.0 };
+                    }
+                    let n = ((x as u32 * 31 + y as u32 * 17 + frame * 101).wrapping_mul(2654435761) >> 28) as f32;
+                    g.px[y * W + x] = p + n * 0.4;
+                }
+            }
+            g
+        }
+    }
+
+    #[test]
+    fn tracks_slow_and_fast_turns_in_proportion() {
+        let w = World::new();
+        for fov in [60.0, 75.0, 90.0] {
+            let run = |dps: f64, pdps: f64| {
+                let mut tr = Tracker::default();
+                // A fast turn first, so the HUD is known (as the sweep does).
+                for i in 0..40u32 {
+                    tr.push(w.view(120.0 * i as f64 / 60.0 - 60.0, 0.0, i, fov), i as f64 / 60.0 - 10.0);
+                }
+                tr.reference = None;
+                tr.vel = (0.0, 0.0);
+                let mut out = Vec::new();
+                for i in 0..45u32 {
+                    let t = i as f64 / 60.0;
+                    let (pos, ok) = tr.push(w.view(20.0 + dps * t, pdps * (t - 0.37), i, fov), t);
+                    out.push(Sample { t, stick: (0.0, 0.0), pos, ok });
+                }
+                speed(&out).unwrap_or_else(|| panic!("{dps} {pdps} lost"))
+            };
+            let full = run(120.0, 0.0).0;
+            for dps in [0.5, 2.2, 5.0, 15.0, 60.0, 100.0, -40.0] {
+                let r = run(dps, 0.0).0 / full;
+                let want = dps / 120.0;
+                eprintln!("fov {fov} {dps}: {r:.4} vs {want:.4} ({:+.1}%)", (r / want - 1.0) * 100.0);
+                assert!((r - want).abs() < (0.07 * want.abs()).max(0.002), "{dps}: {r} vs {want}");
+            }
+            // Vertical (picture moves down when the camera looks up) and diagonal.
+            let v = run(0.0, 30.0);
+            let d = run(30.0, 30.0);
+            eprintln!("fov {fov} up 30: {:.3}; diagonal {:.3} {:.3}", v.1 / full * 4.0, d.0 / full * 4.0, d.1 / full * 4.0);
+            assert!((v.1.abs() / full.abs() * 4.0 - 1.0).abs() < 0.12 && v.0.abs() < 0.05 * v.1.abs(), "{v:?} {full}");
+            assert!((d.0.abs() / full.abs() * 4.0 - 1.0).abs() < 0.12, "{d:?} {full}");
+            assert!(run(0.0, 0.0).0.abs() < 0.3);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Game {
+        axial: bool,
+        y: f64,
+        fps: u32,
+        lag: f64,
+    }
+
+    /// Play a whole measurement against a pretend game.
+    fn play(resp: impl Fn(f32) -> f64, gm: Game) -> Result<Response, String> {
+        let w = World::new();
+        let mut s = Sweep::default();
+        let (mut yaw, mut pitch, mut shown) = (30.0f64, 0.0f64, (30.0f64, 0.0f64));
+        let mut sent: Vec<(f64, (f32, f32))> = vec![(0.0, (0.0, 0.0))];
+        for i in 0..60 * 150u32 {
+            let t = i as f64 / 60.0;
+            let (x, y) = sent.iter().rev().find(|x| x.0 + gm.lag <= t).map_or((0.0, 0.0), |x| x.1);
+            let (vx, vy) = if gm.axial {
+                (resp(x.abs()) * x.signum() as f64, resp(y.abs()) * y.signum() as f64)
+            } else {
+                let m = x.hypot(y).max(1e-6);
+                let v = resp(m.min(1.0));
+                (v * (x / m) as f64, v * (y / m) as f64)
+            };
+            yaw += vx / 60.0;
+            pitch = (pitch + vy * gm.y / 60.0).clamp(-35.0, 35.0);
+            if i % (60 / gm.fps) == 0 {
+                shown = (yaw, pitch);
+            }
+            match s.frame(w.view(shown.0, shown.1, i, 77.0), t) {
+                Step::Hold(x, _) => sent.push((t, x)),
+                Step::Wait => {}
+                Step::Done(r) => {
+                    if let Err(e) = &r {
+                        eprintln!("{e}");
+                    }
+                    let f = resp(1.0);
+                    for q in &s.results {
+                        eprintln!("{:.3} {:.4} true {:.4}  ({:.1} {:.1})", q.0, q.1 / s.full(), resp(q.0) / f, q.2, q.3);
+                    }
+                    return r;
+                }
+            }
+        }
+        panic!("never finished");
+    }
+
+    /// Close to what Zelda measured: 16% dead zone, squared, full from 85%.
+    fn zelda(s: f32) -> f64 {
+        if s <= 0.165 { 0.0 } else { (((s - 0.165) / 0.685).min(1.0) as f64).powi(2) * 115.0 }
+    }
+
+    fn check(r: &Response, game: impl Fn(f32) -> f64, full: f64, tol: f64) {
+        for want in [0.01f32, 0.03, 0.05, 0.15, 0.4, 0.7, 0.95] {
+            let (d, _) = r.inverse(want);
+            let got = game(d) / full;
+            assert!((got - want as f64).abs() < 0.004 + tol * want as f64, "{want}: {d} gives {got}");
+        }
+    }
+
+    #[test]
+    fn measures_a_game_with_separate_axes() {
+        let r = play(zelda, Game { axial: true, y: 0.7, fps: 60, lag: 0.12 }).unwrap();
+        check(&r, zelda, 115.0, 0.04);
+        assert!(r.axial && (r.y - 0.7).abs() < 0.08, "{} {}", r.axial, r.y);
+        assert!(r.slowest() < 0.01, "{:?}", r.points());
+    }
+
+    #[test]
+    fn measures_a_round_game_at_30_fps() {
+        let r = play(zelda, Game { axial: false, y: 1.0, fps: 30, lag: 0.15 }).unwrap();
+        check(&r, zelda, 115.0, 0.08);
+        assert!(!r.axial && (r.y - 1.0).abs() < 0.12, "{} {}", r.axial, r.y);
+    }
+
+    #[test]
+    fn measures_a_step_at_the_dead_zone() {
+        // Jumps to 8% speed at the edge of a 12.3% dead zone.
+        let game = |s: f32| if s < 0.123 { 0.0 } else { (0.08 + 0.92 * ((s - 0.123) / 0.877) as f64) * 120.0 };
+        let r = play(game, Game { axial: true, y: 0.6, fps: 60, lag: 0.1 }).unwrap();
+        assert!((r.deadzone() - 0.123).abs() < 0.006, "{}", r.deadzone());
+        assert!((r.points()[0].1 - 0.08).abs() < 0.02, "{:?}", r.points()[0]);
+    }
+
+    #[test]
+    fn a_still_camera_is_reported() {
+        let e = play(|_| 0.0, Game { axial: true, y: 1.0, fps: 60, lag: 0.1 }).unwrap_err();
+        assert!(e.contains("didn't turn"), "{e}");
+    }
+
+    #[test]
+    fn luma_comes_from_both_pixel_formats() {
+        let (fw, fh) = (960usize, 540usize);
+        let mut yuyv = vec![128u8; fw * 2 * fh];
+        let mut bgr = vec![7u8; fw * 3 * fh];
+        for y in 0..fh {
+            for x in 0..fw {
+                let v = (x / 2 % 250) as u8;
+                yuyv[y * fw * 2 + x * 2] = v;
+                bgr[y * fw * 3 + x * 3 + 1] = v;
+            }
+        }
+        let a = Gray::from_bytes(&yuyv, fw, fh, fw * 2, PixelFormat::Yuyv).unwrap();
+        let b = Gray::from_bytes(&bgr, fw, fh, fw * 3, PixelFormat::Bgr24).unwrap();
+        assert_eq!(a.px, b.px);
+        assert_eq!(a.px[100], 100.0);
+    }
+
+    /// cargo test --release frame_cost -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn frame_cost() {
+        let (fw, fh) = (3840usize, 2160usize);
+        let buf = vec![90u8; fw * 2 * fh];
+        let t = std::time::Instant::now();
+        for _ in 0..50 {
+            std::hint::black_box(Gray::from_bytes(&buf, fw, fh, fw * 2, PixelFormat::Yuyv));
+        }
+        eprintln!("downscale 4K: {:.2} ms", t.elapsed().as_secs_f32() * 20.0);
+        let w = World::new();
+        let mut tr = Tracker::default();
+        let views: Vec<Gray> = (0..50).map(|i| w.view(i as f64 * 2.0, 0.0, i, 77.0)).collect();
+        let t = std::time::Instant::now();
+        for (i, v) in views.into_iter().enumerate() {
+            tr.push(v, i as f64 / 60.0);
+        }
+        eprintln!("track: {:.2} ms", t.elapsed().as_secs_f32() * 20.0);
+    }
+}

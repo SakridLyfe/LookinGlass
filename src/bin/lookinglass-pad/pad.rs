@@ -371,7 +371,10 @@ impl Pad {
 
     /// The 63-byte Pro Controller 2 input report body.
     pub fn report(&self, counter: u8, features: u8) -> [u8; 63] {
-        let k = self.kbm.sample(Instant::now(), self.button_bits());
+        let mut k = self.kbm.sample(Instant::now(), self.button_bits());
+        if let Some(h) = self.kbm.held_stick(Instant::now()) {
+            k.right = Some(h);
+        }
         let kbm_on = self.kbm.active();
         let mut s = self.state.lock().unwrap();
         s.synth_gravity = kbm_on;

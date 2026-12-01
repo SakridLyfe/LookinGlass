@@ -83,8 +83,9 @@ Modelled on Steam's controller order and DSX:
 3. **Keyboard and mouse** (working 2026-11-30: capture that follows
    LookinGlass focus, Super/Alt+Tab pass-through, game profiles, Key map
    window, gyro/stick/hybrid mouse). Keys are rebound per game in the Key map
-   window (src/keymap.rs holds actions and defaults). Left: automatic
-   calibration of the stick model from the video.
+   window (src/keymap.rs holds actions and defaults). The stick model can
+   be measured from the video (src/calibrate.rs); vertical and diagonal steps
+   are tested on synthetic pictures only.
 4. **Several controllers.** Each emulated Pro Controller needs its own
    Bluetooth identity. Test whether the RTL8761B can run several peripheral
    links with separate (random static) addresses from one adapter; otherwise
@@ -174,6 +175,21 @@ desktop doesn't also act on the input, and releases them on a hotkey
 (e.g. Ctrl+Alt+Esc, also shown in LookinGlass) or when sending stops.
 LookinGlass's own shortcuts that don't overlap can stay; overlapping ones are
 off while grabbed.
+
+## Measuring the stick response
+
+Input > Keyboard & mouse > Measure stick response. The service holds the right
+stick (`stick` command, at most 2 s at a time, only while LookinGlass is
+focused) at full tilt, centre, 5..95% and full tilt again, right then left;
+LookinGlass tracks the picture's sideways movement on the captured frames
+(block matching, block shifts converted to turning angle, median), and a few
+bisections find the edge of the dead zone. Speeds relative to full tilt become
+a `Response` table (src/response.rs, saved per game as `stick_response`), which
+replaces the dead zone and curve settings. A warm-up spin first finds the HUD
+(blocks that stay put while the rest moves) and leaves it out. Short vertical
+and diagonal pushes at the end give the vertical speed and whether the game
+treats the stick's axes separately. The raw measurement is written to
+`~/.local/state/lookinglass/stick-<game>.txt`.
 
 ## Known limits
 

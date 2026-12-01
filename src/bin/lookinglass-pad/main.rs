@@ -14,6 +14,7 @@
 //!   -> {"cmd":"identify"}            rumble and flash the controller
 //!   -> {"cmd":"kbm","enabled":true,"mouse":"hybrid|stick|gyro","aim_button":"ZL","bindings":"57:B 18:A",
 //!       "stick_sens":0.25,"stick_deadzone":0.15,"stick_curve":1.0,"gyro_sens":0.05,"invert_y":false}
+//!   -> {"cmd":"stick","x":0.5,"y":0,"ms":1500}  hold the right stick (measuring)
 //!   -> {"cmd":"release"} / {"cmd":"capture"}   keyboard and mouse to the desktop / back
 //!   -> {"cmd":"focus","focused":true}  LookinGlass focus, every second (capture needs it)
 //!   -> {"cmd":"options","motion":true,"gyro_gain":1.0,"invert_pitch":false,"invert_yaw":false,"swap_ab":false}
@@ -28,6 +29,8 @@
 
 mod bt;
 mod kbm;
+#[path = "../../response.rs"]
+mod response;
 #[path = "../../keymap.rs"]
 mod keymap;
 mod monitor;
@@ -146,6 +149,7 @@ impl Shared {
             "focused": k.focused(),
             "held": k.held(),
             "rebind": true,
+            "calibrate": true,
             "keyboards": kb,
             "mice": mice,
         })
@@ -394,6 +398,7 @@ fn manager(sh: &Arc<Shared>, rx: mpsc::Receiver<Cmd>) {
                 }
             }
             sh.advertise(false);
+            waking = false; // a wake still wanted is sent again below
             log::info!(
                 "{}",
                 if sh.bond().is_some() {
@@ -620,6 +625,9 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
                 if let Some(x) = f("stick_curve", 0.3, 3.0) {
                     c.stick_curve = x;
                 }
+                if let Some(t) = v["stick_response"].as_str() {
+                    c.response = response::Response::decode(t);
+                }
                 if let Some(x) = f("gyro_sens", 0.001, 1.0) {
                     c.gyro_sens = x;
                 }
@@ -635,6 +643,13 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
             "capture" => {
                 sh.pad.kbm.released.store(false, Ordering::SeqCst);
                 sh.pad.kbm.update_grab();
+            }
+            // Hold the right stick for a stick measurement; no x/y lets go.
+            "stick" => {
+                let ax = |k: &str| v[k].as_f64().filter(|x| x.is_finite()).map(|x| x.clamp(-1.0, 1.0) as f32);
+                let d = Duration::from_millis(v["ms"].as_u64().unwrap_or(1000));
+                sh.pad.kbm.set_hold(ax("x").zip(ax("y")).map(|s| (s, d)));
+                sh.pad.kbm_input(false);
             }
             "identify" => {
                 if let Some(d) = sh.pad.dev.lock().unwrap().as_ref() {
