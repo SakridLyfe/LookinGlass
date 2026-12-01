@@ -27,7 +27,7 @@ impl PanelKind {
     fn refresh(self) -> Duration {
         match self {
             Self::Controllers => Duration::from_millis(250),
-            Self::KeyMap => Duration::from_millis(50),
+            Self::KeyMap => Duration::from_millis(15),
         }
     }
 }
@@ -53,7 +53,7 @@ pub struct PanelWindow {
     /// Frames to let the layout settle before fitting.
     settle: u8,
     /// What the size was fitted for: (control list, editing names).
-    fitted_for: (String, bool),
+    fitted_for: (String, (bool, bool)),
     keymap: KeymapState,
     /// Last pointer position (physical px).
     pointer: (f64, f64),
@@ -95,6 +95,7 @@ impl PanelWindow {
         surface.configure(device, &config);
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
+        ctx.all_styles_mut(crate::overlay::window_style);
         ctx.set_zoom_factor(1.25);
         let state = egui_winit::State::new(
             ctx.clone(),
@@ -124,54 +125,12 @@ impl PanelWindow {
             self.pointer = (position.x, position.y);
         }
         // A key or button meant for the binding being set doesn't reach egui.
-        if !self.learn(ev) {
+        if !self.keymap.learn(ev, self.pointer, self.ctx.pixels_per_point()) {
             let _ = self.state.on_window_event(&self.window, ev);
         }
         self.dirty = true;
         self.window.request_redraw();
         false
-    }
-
-    /// While the Key map waits for a key: take the press. These are this
-    /// focused window's own events, so nothing typed elsewhere is involved.
-    fn learn(&mut self, ev: &WindowEvent) -> bool {
-        use winit::event::{ElementState, MouseButton};
-        use winit::platform::scancode::PhysicalKeyExtScancode;
-        if self.keymap.learning.is_none() {
-            return false;
-        }
-        let code = match ev {
-            WindowEvent::Focused(false) => {
-                self.keymap.learning = None;
-                return false;
-            }
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
-                if event.state != ElementState::Pressed || event.repeat {
-                    return true;
-                }
-                event.physical_key.to_scancode()
-            }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => {
-                let ppp = self.ctx.pixels_per_point();
-                let at = egui::pos2(self.pointer.0 as f32 / ppp, self.pointer.1 as f32 / ppp);
-                if self.keymap.cancel_rect.is_some_and(|r| r.contains(at)) {
-                    return false;
-                }
-                match button {
-                    MouseButton::Left => Some(272),
-                    MouseButton::Right => Some(273),
-                    MouseButton::Middle => Some(274),
-                    MouseButton::Back => Some(275),
-                    MouseButton::Forward => Some(276),
-                    MouseButton::Other(c) => Some(*c as u32),
-                }
-            }
-            _ => return false,
-        };
-        if let Some(c) = code.and_then(|c| u16::try_from(c).ok()) {
-            self.keymap.pressed = Some(c);
-        }
-        true
     }
 
     /// Repaint if something changed, or every 250 ms for the live status.
@@ -183,7 +142,7 @@ impl PanelWindow {
     /// within the display's height.
     fn fit_to(&mut self, content: Option<egui::Vec2>, info: &InputInfo) {
         // Other columns: fit again.
-        let what = (info.controls.clone(), self.keymap.editing);
+        let what = (info.controls.clone(), self.keymap.layout_key());
         if self.kind == PanelKind::KeyMap && self.fitted_for != what {
             self.fitted_for = what;
             self.fitted = false;
@@ -265,7 +224,7 @@ impl PanelWindow {
         };
         self.renderer.update_buffers(device, queue, &mut enc, &prims, &screen);
         {
-            let bg = egui::Visuals::dark().panel_fill;
+            let bg = crate::overlay::WINDOW_BG;
             let pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("controllers window"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

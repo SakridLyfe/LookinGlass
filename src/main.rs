@@ -56,10 +56,10 @@ lookinglass [options]
   --audio-quantum N    audio frames per cycle (default: Audio buffer setting, 128 = 2.7 ms)
   --restart-every SECS force a capture renegotiation periodically (tests recovery)
   --pace on|off        vblank-phase pacing on fixed-refresh outputs (default on)
-right-click: menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
+left edge (hover): menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
 audio: mouse wheel or Up/Down = volume, M = mute (volume bar: hover the bottom centre)
-recording (right-click > Recording): Alt+F9 start/stop recording, Alt+F10 save replay
-keys: Alt menu bar, P performance overlay, C centre window, Enter wake / connect the Switch 2, F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
+recording (menu > Record): Alt+F9 start/stop recording, Alt+F10 save replay
+keys: Alt menu bar, P performance overlay, K key map, C centre window, Enter wake / connect the Switch 2, F11/F fullscreen, Esc leave fullscreen, Q quit, R restart capture, S stats so far";
 
 struct Args {
     /// Capture device from the command line (overrides Settings).
@@ -534,8 +534,12 @@ impl App {
     }
 
     fn start_measuring(&mut self) {
-        let Some(st) = self.pad().and_then(|c| c.stats()) else { return };
-        let why = if !st.connected {
+        let Some(st) = self.pad().and_then(|c| c.stats()) else {
+            return self.note_measure("The bridge service isn't responding".into());
+        };
+        let why = if self.measuring.is_some() {
+            Some("Already measuring")
+        } else if !st.connected {
             Some("Connect to the console first (Input > Send to console)")
         } else if !st.kbm.calibrate {
             Some("Needs the updated bridge service: run ./install.sh --service")
@@ -729,6 +733,12 @@ impl App {
             controls: self.controls_id(),
             names: self.settings.get::<String>(&format!("g:{}:names", self.game())).map_or_else(Default::default, |n| controls::decode_names(&n)),
             control_lists: self.control_lists.clone(),
+            keymap_open: self.settings.get("keymap_open").unwrap_or(false),
+            keymap_opacity: self.settings.get("keymap_opacity").unwrap_or(0.75),
+            keymap_pos: self.settings.get::<String>("keymap_pos").and_then(|p| {
+                let (x, y) = p.split_once(',')?;
+                Some((x.parse().ok()?, y.parse().ok()?))
+            }),
             bindings: self.gget::<String>("bindings").map_or_else(keymap::defaults, |b| keymap::decode(&b)),
         }
     }
@@ -1322,6 +1332,7 @@ impl App {
         self.banner_text = banner.as_ref().map(|b| b.0.clone());
         if let Some(o) = self.overlay.as_mut() {
             o.set_banner_visible(banner.is_some());
+            o.set_keymap_open(self.settings.get("keymap_open").unwrap_or(false));
         }
         let Some(w) = self.window() else { return };
         if !self.overlay.as_ref().is_some_and(|o| o.wants_frame()) {
@@ -1535,7 +1546,16 @@ impl App {
             ShowKeyMap(v) => {
                 // Pick up edited control lists.
                 self.control_lists = Arc::new(controls::load(settings::controls_dir().as_deref()));
-                self.show_panel(el, panel::PanelKind::KeyMap, v);
+                self.settings.set("keymap_open", v);
+                self.settings_dirty_ns = Some(now_ns());
+            }
+            PopOutKeyMap => {
+                self.control_lists = Arc::new(controls::load(settings::controls_dir().as_deref()));
+                self.show_panel(el, panel::PanelKind::KeyMap, true);
+            }
+            SetPref(k, v) => {
+                self.settings.set(k, v);
+                self.settings_dirty_ns = Some(now_ns());
             }
             SetControllerLevel(l) => self.set_overlay_levels(None, Some(l)),
             SetLaunchMode(m) => {
@@ -1570,7 +1590,13 @@ impl App {
         let audio = self.audio.is_some();
         let Some(o) = self.overlay.as_mut() else { return };
         let in_zone = self.cursor_px.is_some_and(|p| o.in_bar_zone(p, (sz.width, sz.height), has_note));
-        o.set_bar_visible(audio && !o.menu_open() && (in_zone || o.bar_hovered || flash));
+        // With the mouse captured for the game, the last pointer position means nothing.
+        let free = !self.kbm_cursor_hidden;
+        o.set_bar_visible(audio && !o.menu_open() && !o.side_visible() && (in_zone && free || o.bar_hovered || flash));
+        let idle = now_ns().saturating_sub(self.last_cursor_move_ns) as f64 / 1e9;
+        if o.update_side(self.cursor_px, (sz.width, sz.height), idle, free, now_ns() as f64 / 1e9) {
+            self.refresh_device_lists();
+        }
     }
 
     fn flash_bar(&mut self) {
@@ -2098,10 +2124,7 @@ impl ApplicationHandler<UserEvent> for App {
                     _ => {}
                 }
             }
-            WindowEvent::MouseInput { state: ElementState::Pressed, button: winit::event::MouseButton::Right, .. } => {
-                self.refresh_device_lists();
-            }
-            WindowEvent::MouseWheel { delta, .. } if !self.overlay.as_ref().is_some_and(|o| o.menu_open()) => {
+            WindowEvent::MouseWheel { delta, .. } if !self.overlay.as_ref().is_some_and(|o| o.menu_open() || o.on_keymap()) => {
                 let lines = match delta {
                     winit::event::MouseScrollDelta::LineDelta(_, y) => y,
                     winit::event::MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as f32,
@@ -2136,6 +2159,14 @@ impl ApplicationHandler<UserEvent> for App {
                     Key::Character("q") => el.exit(),
                     Key::Character("m") => self.apply(el, overlay::MenuAction::ToggleMute),
                     Key::Character("c") => self.center_window(),
+                    Key::Character("k") => {
+                        let on = self.settings.get("keymap_open").unwrap_or(false);
+                        self.apply(el, overlay::MenuAction::ShowKeyMap(!on));
+                        // Without video nothing else repaints.
+                        if let Some(w) = self.window() {
+                            w.request_redraw();
+                        }
+                    }
                     Key::Character("p") => self.apply(el, overlay::MenuAction::TogglePerf),
                     Key::Character("i") if self.mods.control_key() => {
                         let on = self.pad().and_then(|c| c.stats()).is_some_and(|s| s.enabled);
@@ -2315,7 +2346,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // Fullscreen: hide an idle cursor after 2 s (never while the menu is open).
         if let Some(w) = self.window() {
-            let menu = self.overlay.as_ref().is_some_and(|o| o.menu_open() || o.bar_visible());
+            let menu = self.overlay.as_ref().is_some_and(|o| o.menu_open() || o.bar_visible() || o.side_visible());
             if w.fullscreen().is_some()
                 && !menu
                 && !self.cursor_hidden
@@ -2333,6 +2364,13 @@ impl ApplicationHandler<UserEvent> for App {
         let mut wait = std::time::Duration::from_millis(
             if self.test_input.is_empty() && self.test_actions.is_empty() { 250 } else { 20 },
         );
+        // Fading without video: nothing else repaints it.
+        if now.saturating_sub(self.last_present_ns) > 100_000_000 && self.overlay.as_ref().is_some_and(|o| o.side_visible()) {
+            if let Some(w) = self.window() {
+                w.request_redraw();
+            }
+            wait = wait.min(std::time::Duration::from_millis(16));
+        }
         if let Some(q) = self.queue.front() {
             // Wake exactly when the next queued frame is due.
             wait = wait.min(std::time::Duration::from_nanos(q.due.saturating_sub(now_ns())));

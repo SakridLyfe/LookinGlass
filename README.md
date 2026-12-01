@@ -64,7 +64,8 @@ Options (`--help`):
 
 ### Menus
 
-Right-click the picture for the menu. The same groups are available as a
+Move the pointer to the left edge and the menu comes up there (like the volume
+bar at the bottom). The same groups are available as a
 **menu bar** across the top of the window: turn it on with **Settings ▸ Menu
 bar** or by tapping **Alt**. It's remembered between launches, and hidden in
 fullscreen. Groups are arranged by what you're adjusting: everyday controls
@@ -73,13 +74,13 @@ input profile (each menu says which profile).
 
 | group | contents |
 |---|---|
-| *(right-click, top)* / **Window** (menu bar) | **Fullscreen ▸** (click: this display · hover: pick a display) · **Windowed ▸** (click: previous size · hover: 480p · SD … 2160p · 4K UHD content sizes) · **Center window** (C) |
+| *(left menu, top)* / **Window** (menu bar) | **Fullscreen ▸** (click: this display · hover: pick a display) · **Windowed ▸** (click: previous size · hover: 480p · SD … 2160p · 4K UHD content sizes) · **Center window** (C) |
 | **Picture** | *Scaling*†: Smooth · Sharp: FSR 1 (+ sharpness slider) · Pixel · **Shader preset ▸** · **HDR output**† |
 | **Sound** | **Mute** (M) · **Volume** slider · **Output device ▸** (system default · devices) |
 | **Source** | **Input profile ▸** (pick / add / remove per-device profiles) · **Video device ▸** · **Audio device ▸** (capture card's audio, automatic · other inputs · no audio) · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) |
 | **Record** | start/stop recording (Alt+F9) · instant replay on/off · save replay (Alt+F10) · open recordings folder. The title shows a red timer while recording. |
 | **Settings** | *Latency*†: **Prioritize low latency** / **Force A/V sync** · **Audio buffer ▸** (Standard 5.3 ms · Low 2.7 ms · Lowest 1.3 ms) · *Interface*: **Menu bar** (Alt) · **Performance overlay ▸** and **Controller overlay ▸** (Off · Compact · Text only · Graphs only · Full; P steps the performance one) · **On launch ▸** (remember last · fullscreen on main display · windowed on main display) · **Print stats to log** (S) |
-| *(right-click, bottom)* | **Quit** (Q) |
+| *(left menu, bottom)* | **Quit** (Q) |
 
 - The menu bar takes its own rows above the picture, so content sizes stay
   exact (1:1). The window grows or shrinks by the bar's height when you
@@ -94,7 +95,7 @@ input profile (each menu says which profile).
   - Switching the video device restarts capture (and recording, if it was
     running) on the new device. Card audio follows it if *Audio device* is
     automatic.
-  - Lists refresh in the background each time you right-click. Outputs'
+  - Lists refresh in the background each time the menu comes up. Outputs'
     monitor sources and other apps' streams are left out.
   - `--device`, `--audio-input` and `--no-audio` on the command line still
     override the menu. If a saved video device has disappeared, LookinGlass
@@ -108,7 +109,9 @@ input profile (each menu says which profile).
   and **Controllers…**, a separate window with player slots, battery and
   Identify. Keyboard and mouse
   can play too (Right Ctrl releases them), with every key changeable in the
-  **Key map…** window. It shows what each button does in the game, from a
+  **key map**, shown over the picture (K; drag it by any bare part, set its
+  transparency, works in fullscreen; a plain reference while you play) or in
+  its own window, with a Settings tab for the game profile. It shows what each button does in the game, from a
   control list: Breath of the Wild and Tears of the Kingdom are built in (with
   suggested keys), your own go in `~/.config/lookinglass/controls/*.txt` (same
   format as [packaging/controls](packaging/controls)), and names can be typed
@@ -599,7 +602,7 @@ src/render.rs         wgpu renderer
 src/common.wgsl, convert.wgsl, blit.wgsl
 src/feedback/         wp_presentation (Linux), stub elsewhere
 src/pacing.rs         vblank-phase pacing
-src/overlay.rs        right-click menu (egui)
+src/overlay.rs        menus, volume bar, overlays (egui)
 src/record.rs         recording / instant replay via gpu-screen-recorder (Linux)
 src/audio.rs          game audio: card input -> default output, volume/mute (cpal)
 src/settings.rs       persisted settings (volume, mute)

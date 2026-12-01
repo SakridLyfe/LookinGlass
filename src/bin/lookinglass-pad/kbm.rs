@@ -479,8 +479,8 @@ fn stick_owed(cfg: &Config, st: &mut State, dt_ms: f32) -> Option<(f32, f32)> {
     let horizon = (cfg.stick_catchup_ms / 1000.0).max(1e-3);
     let rest = cfg.response.as_ref().map_or((0.0, 0.0), |r| {
         // Round games: the threshold is on the length, so each axis gets 0.7.
-        let h = 0.5 * r.slowest() * horizon * if r.axial { 1.0 } else { 0.7 };
-        (h, h * r.y)
+        let (x, y) = r.rest(if r.axial { 1.0 } else { 0.7 });
+        (x * horizon, y * horizon)
     });
     if ox * px < 0.0 {
         ox = ox.clamp(-rest.0, rest.0) * 0.99;
@@ -498,7 +498,7 @@ fn stick_owed(cfg: &Config, st: &mut State, dt_ms: f32) -> Option<(f32, f32)> {
     let m = (ox * ox + oy * oy).sqrt();
     let still = match &cfg.response {
         Some(r) if r.axial => ox.abs() <= rest.0 && oy.abs() <= rest.1,
-        Some(r) => ox.hypot(oy / r.y) <= rest.0 / 0.7,
+        Some(r) => r.length(ox / horizon, oy / horizon) <= 0.5 * r.slowest(),
         None => m < 1e-5,
     };
     if still {

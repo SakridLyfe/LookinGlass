@@ -1,4 +1,4 @@
-//! Right-click context menu (OBS-projector style), drawn with egui on top of
+//! Left-edge menu, volume bar and other controls, drawn with egui on top of
 //! the video in the same render pass chain.
 //!
 //! Cost model: egui only runs on frames after pointer/keyboard input or while
@@ -67,7 +67,11 @@ pub enum MenuAction {
     /// Keyboard and mouse back to the desktop (true) or to the console.
     KbmRelease(bool),
     ShowControllers(bool),
+    /// Key map over the picture (K), or as its own window.
     ShowKeyMap(bool),
+    PopOutKeyMap,
+    /// A setting that isn't per game (key, value).
+    SetPref(&'static str, String),
     SetVideoDevice(String),
     /// None = match the capture card automatically.
     SetAudioInput(Option<String>),
@@ -129,9 +133,19 @@ pub struct InputInfo {
     pub control_lists: std::sync::Arc<Vec<crate::controls::List>>,
     /// Keyboard/mouse bindings of this game.
     pub bindings: crate::keymap::Map,
+    /// Key map over the picture: shown, how solid its background is (0..1) and
+    /// where it is (points from the right and top edges).
+    pub keymap_open: bool,
+    pub keymap_opacity: f32,
+    pub keymap_pos: Option<(f32, f32)>,
 }
 
 impl InputInfo {
+    /// The keyboard and mouse belong to the game right now.
+    pub fn playing(&self) -> bool {
+        self.stats.as_ref().is_some_and(|s| s.kbm.captured)
+    }
+
     /// One-line status for the menu.
     pub fn status(&self) -> String {
         let Some(s) = &self.stats else { return "Bridge service not responding".into() };
@@ -355,6 +369,15 @@ pub struct Overlay {
     banner_visible: bool,
     /// Pointer is over the bar or dragging its slider: keep it up.
     pub bar_hovered: bool,
+    /// Left-edge menu.
+    side: SideMenu,
+    /// Key map over the picture.
+    keymap: KeymapState,
+    keymap_open: bool,
+    /// Last pointer position (physical px).
+    pointer: (f64, f64),
+    /// Bottom of the performance panel last drawn (points).
+    perf_bottom: f32,
     /// Synthetic input queued by the test hook.
     injected: Vec<egui::Event>,
     /// Tessellated output waiting to be painted.
@@ -386,6 +409,11 @@ impl Overlay {
             menubar_visible: false,
             banner_visible: false,
             bar_hovered: false,
+            side: SideMenu::default(),
+            keymap: KeymapState::default(),
+            keymap_open: false,
+            pointer: (0.0, 0.0),
+            perf_bottom: 0.0,
             injected: Vec::new(),
             pending: None,
         }
@@ -393,6 +421,14 @@ impl Overlay {
 
     /// Feed a window event. Returns true if egui wants it (menu is using it).
     pub fn on_event(&mut self, window: &Window, ev: &WindowEvent) -> bool {
+        if let WindowEvent::CursorMoved { position, .. } = ev {
+            self.pointer = (position.x, position.y);
+        }
+        // A key or button meant for the binding being set goes nowhere else.
+        if self.keymap_open && self.keymap.learn(ev, self.pointer, self.ctx.pixels_per_point()) {
+            self.dirty = true;
+            return true;
+        }
         let r = self.state.on_window_event(window, ev);
         if matches!(
             ev,
@@ -409,7 +445,9 @@ impl Overlay {
                 self.dirty = true;
             }
         }
-        r.consumed && self.menu_open && matches!(ev, WindowEvent::KeyboardInput { .. })
+        // Typing in the key map isn't for the app's shortcuts.
+        let typing = self.keymap_open && self.ctx.egui_wants_keyboard_input();
+        r.consumed && (self.menu_open || typing) && matches!(ev, WindowEvent::KeyboardInput { .. })
     }
 
     /// Test hook: queue a synthetic pointer action at (x, y) in points.
@@ -488,6 +526,41 @@ impl Overlay {
         }
     }
 
+    /// Show or hide the left-edge menu for the pointer (physical px). `idle`:
+    /// seconds since it moved. Returns true when it starts to show.
+    pub fn update_side(&mut self, pos: Option<(f64, f64)>, window_px: (u32, u32), idle: f64, allowed: bool, now: f64) -> bool {
+        let ppp = self.ctx.pixels_per_point();
+        let p = pos.map(|p| egui::pos2(p.0 as f32 / ppp, p.1 as f32 / ppp));
+        let size = egui::vec2(window_px.0 as f32 / ppp, window_px.1 as f32 / ppp);
+        let was = self.side.want;
+        // Pointing at the menu bar isn't asking for this one.
+        let allowed = allowed && !(self.menubar_visible && p.is_some_and(|p| p.y < MENUBAR_H));
+        // Typing in a menu's text box or dragging a slider keeps it.
+        let busy = was && (self.ctx.egui_wants_keyboard_input() || self.ctx.egui_is_using_pointer());
+        self.side.update(p, size, idle, allowed && (!self.menu_open || self.side.sub_open), busy, now);
+        if was != self.side.want {
+            self.dirty = true;
+        }
+        self.side.want && !was
+    }
+
+    pub fn set_keymap_open(&mut self, v: bool) {
+        if v != self.keymap_open {
+            self.keymap_open = v;
+            self.keymap.learning = None;
+            self.dirty = true;
+        }
+    }
+
+    /// The pointer is on the key map (so the wheel scrolls it).
+    pub fn on_keymap(&self) -> bool {
+        self.keymap_open && self.keymap.hovered
+    }
+
+    pub fn side_visible(&self) -> bool {
+        self.side.want || self.side.alpha > 0.0
+    }
+
     pub fn bar_visible(&self) -> bool {
         self.bar_visible
     }
@@ -498,12 +571,12 @@ impl Overlay {
 
     /// Does the next presented frame need an egui pass?
     pub fn wants_frame(&self) -> bool {
-        self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.menubar_visible || self.banner_visible || self.pending.is_some()
+        self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.menubar_visible || self.banner_visible || self.keymap_open || self.side_visible() || self.pending.is_some()
     }
 
     /// Run the UI (if needed) and return the actions picked this frame.
     pub fn run(&mut self, window: &Window, info: &MenuInfo) -> Vec<MenuAction> {
-        if !(self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.menubar_visible || self.banner_visible) {
+        if !(self.dirty || self.menu_open || self.bar_visible || self.perf_visible || self.menubar_visible || self.banner_visible || self.keymap_open || self.side_visible()) {
             return Vec::new();
         }
         self.dirty = false;
@@ -521,6 +594,11 @@ impl Overlay {
             }
         }
         let current = window.current_monitor().and_then(|m| m.name());
+        let side = &mut self.side;
+        let keymap = &mut self.keymap;
+        let keymap_open = self.keymap_open;
+        let mut perf_bottom = 0.0;
+        let last_bottom = self.perf_bottom;
         let out = self.ctx.run_ui(raw, |ui| {
             let rect = ui.max_rect();
             let bg = ui.interact(rect, egui::Id::unique("video"), egui::Sense::click());
@@ -528,7 +606,7 @@ impl Overlay {
                 actions.push(MenuAction::ToggleFullscreen);
             }
             let mut menus = Menus { info, monitors: &monitors, current: current.as_deref(), actions: &mut actions };
-            // Menu bar (windowed, when enabled): same groups as the context menu.
+            // Menu bar (windowed, when enabled): same groups as the left-edge menu.
             if info.menu_bar {
                 let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), MENUBAR_H));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar).layout(egui::Layout::left_to_right(egui::Align::Center)));
@@ -539,8 +617,8 @@ impl Overlay {
                     menus.groups(ui);
                 });
             }
-            bg.context_menu(|ui| {
-                ui.set_min_width(230.0);
+            open = egui::Popup::is_any_open(ui.ctx());
+            side.show(ui, |ui| {
                 // Everyday window commands up top, then the same groups as
                 // the menu bar.
                 menus.window_modes(ui);
@@ -549,9 +627,14 @@ impl Overlay {
                 ui.separator();
                 menus.quit(ui);
             });
-            open = bg.context_menu_opened() || egui::Popup::is_any_open(ui.ctx());
+            open |= side.sub_open;
             if let Some(perf) = &info.perf {
-                perf_panel(ui, perf, if info.menu_bar { MENUBAR_H } else { 0.0 });
+                // Make way for the left-edge menu when it reaches this high.
+                let shift = if last_bottom + 10.0 > side.rect.top() { side.alpha * (side.rect.right() + 6.0).max(0.0) } else { 0.0 };
+                perf_bottom = perf_panel(ui, perf, if info.menu_bar { MENUBAR_H } else { 0.0 }, shift);
+            }
+            if keymap_open {
+                keymap.show_over(ui, &info.input, if info.menu_bar { MENUBAR_H } else { 0.0 }, &mut actions);
             }
             if let Some((text, progress)) = &info.banner {
                 banner(ui, text, *progress, if info.menu_bar { MENUBAR_H } else { 0.0 });
@@ -565,6 +648,7 @@ impl Overlay {
             }
         });
         self.bar_hovered = hovered;
+        self.perf_bottom = perf_bottom;
         if open != self.menu_open {
             log::debug!("menu {}", if open { "opened" } else { "closed" });
         }
@@ -708,9 +792,209 @@ fn speaker_icon(ui: &mut egui::Ui, vol: f32, muted: bool) -> egui::Response {
     resp
 }
 
+/// The look shared by everything over the picture: see-through dark, rounded.
+pub fn glass_style(s: &mut egui::Style) {
+    s.spacing.button_padding = egui::vec2(8.0, 4.0);
+    let v = &mut s.visuals;
+    // Popups: as see-through as the panels, a bit darker over detail.
+    v.window_fill = egui::Color32::from_black_alpha(215);
+    v.window_stroke = egui::Stroke::NONE;
+    v.menu_corner_radius = 10.0.into();
+    v.popup_shadow = egui::Shadow::NONE;
+    v.weak_text_color = Some(egui::Color32::from_gray(160));
+    v.faint_bg_color = egui::Color32::from_white_alpha(7);
+}
+
+/// Widgets on a glass panel (not in a menu, whose buttons are bare).
+fn glass_widgets(s: &mut egui::Style) {
+    glass_style(s);
+    let v = &mut s.visuals;
+    v.extreme_bg_color = egui::Color32::from_white_alpha(12);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, egui::Color32::from_white_alpha(28));
+    v.widgets.noninteractive.fg_stroke.color = egui::Color32::from_gray(215);
+    for (w, a) in [
+        (&mut v.widgets.inactive, 20),
+        (&mut v.widgets.hovered, 45),
+        (&mut v.widgets.active, 65),
+        (&mut v.widgets.open, 45),
+    ] {
+        w.weak_bg_fill = egui::Color32::from_white_alpha(a);
+        w.bg_fill = egui::Color32::from_white_alpha(a + 25);
+        w.bg_stroke = egui::Stroke::NONE;
+        w.corner_radius = 6.0.into();
+        w.expansion = 0.0;
+    }
+}
+
+/// Pop-out windows: the same look on a solid background.
+pub const WINDOW_BG: egui::Color32 = egui::Color32::from_rgb(14, 16, 19);
+
+pub fn window_style(s: &mut egui::Style) {
+    glass_widgets(s);
+    s.visuals.panel_fill = WINDOW_BG;
+    s.visuals.window_fill = egui::Color32::from_rgb(24, 27, 31);
+}
+
+// -------------------------------------------------------------- left-edge menu
+
+/// Gap between the window's left edge and the menu (points).
+const SIDE_LEFT: f32 = 28.0;
+const SIDE_W: f32 = 176.0;
+/// Pointer this close to the left edge brings it up, at any height...
+const SIDE_TRIGGER: f32 = 130.0;
+/// ...as does being this close to where it will be, and it stays that long.
+const SIDE_KEEP: f32 = 60.0;
+
+/// The menu at the left edge: comes up when the pointer comes near, like the
+/// volume bar, with its submenus opening to the right.
+struct SideMenu {
+    want: bool,
+    /// 0 hidden .. 1 shown.
+    alpha: f32,
+    /// Where it is (its last known size while hidden).
+    rect: egui::Rect,
+    sub_open: bool,
+    /// Pointer on it or on one of its submenus.
+    over: bool,
+    away_since: Option<f64>,
+    /// Closed by a click or Esc at this time: stays away until the pointer has
+    /// left, or moves there again a second later.
+    dismissed: Option<f64>,
+    /// Last pointer position, and when the pointer left the window by the
+    /// left edge (a quick flick can skip the trigger area).
+    now: f64,
+    last_pos: Option<egui::Pos2>,
+    left_edge_at: Option<f64>,
+}
+
+impl Default for SideMenu {
+    fn default() -> Self {
+        Self {
+            want: false,
+            alpha: 0.0,
+            rect: egui::Rect::from_min_size(egui::pos2(SIDE_LEFT, 0.0), egui::vec2(SIDE_W + 24.0, 300.0)),
+            sub_open: false,
+            over: false,
+            away_since: None,
+            dismissed: None,
+            now: 0.0,
+            last_pos: None,
+            left_edge_at: None,
+        }
+    }
+}
+
+impl SideMenu {
+    /// Where the pointer brings it up: the left edge at any height, and around
+    /// where the menu will be.
+    fn near(&self, p: egui::Pos2) -> bool {
+        let mut area = self.rect.expand(SIDE_KEEP);
+        area.min.x = 0.0;
+        (0.0..=SIDE_TRIGGER).contains(&p.x) || area.contains(p)
+    }
+
+    fn update(&mut self, pos: Option<egui::Pos2>, size: egui::Vec2, idle: f64, allowed: bool, busy: bool, now: f64) {
+        self.now = now;
+        match (pos, self.last_pos) {
+            (Some(_), _) => self.left_edge_at = None,
+            // Left the window: by the left side?
+            (None, Some(l)) if l.x < size.x * 0.2 => self.left_edge_at = Some(now),
+            _ => {}
+        }
+        self.last_pos = pos;
+        if !allowed {
+            self.want = false;
+            self.away_since = None;
+            return;
+        }
+        let near = match pos {
+            Some(p) => self.near(p),
+            None => self.left_edge_at.is_some_and(|t| now - t < 1.5),
+        };
+        if let Some(t) = self.dismissed {
+            let again = now - t > 1.0 && idle < now - t - 0.5;
+            if near && !again {
+                return;
+            }
+            self.dismissed = None;
+        }
+        let over = self.over && pos.is_some();
+        // A pointer parked at the edge (but not on the menu) doesn't hold it.
+        if busy || over || (near && idle < 5.0) {
+            self.want |= near;
+            self.away_since = None;
+        } else if self.want {
+            // Leaving takes a moment, so the gap to a submenu can be crossed.
+            let since = *self.away_since.get_or_insert(now);
+            if now - since > if self.sub_open { 0.9 } else { 0.5 } {
+                self.want = false;
+                self.away_since = None;
+            }
+        }
+    }
+
+    fn show(&mut self, ui: &egui::Ui, content: impl FnOnce(&mut egui::Ui)) {
+        let ctx = ui.ctx().clone();
+        let id = egui::Id::unique("side-menu");
+        self.alpha = ctx.animate_bool_with_time(id.with("alpha"), self.want, 0.15);
+        self.sub_open = false;
+        self.over = false;
+        if self.alpha <= 0.0 {
+            return;
+        }
+        if !self.want {
+            // Fading out: its submenus go at once.
+            egui::containers::menu::MenuState::from_id(&ctx, id, |s| s.open_item = None);
+        }
+        let screen = ui.max_rect();
+        // Slides in a little from the edge.
+        let x = screen.left() + SIDE_LEFT - 14.0 * (1.0 - self.alpha);
+        let alpha = self.alpha;
+        let mut open = true;
+        let r = egui::Popup::new(id, ctx.clone(), egui::pos2(x, screen.center().y), ui.layer_id())
+            .kind(egui::PopupKind::Menu)
+            .layout(egui::Layout::top_down_justified(egui::Align::Min))
+            .align(egui::RectAlign::RIGHT)
+            .align_alternatives(&[])
+            .gap(0.0)
+            .open_bool(&mut open)
+            .interactable(self.want)
+            .frame(egui::Frame::NONE)
+            .style(|s: &mut egui::Style| {
+                egui::containers::menu::menu_style(s);
+                glass_style(s);
+                s.spacing.menu_margin = egui::Margin::same(12);
+            })
+            .show(|ui| {
+                ui.multiply_opacity(alpha);
+                egui::Frame::new()
+                    .fill(egui::Color32::from_black_alpha(190))
+                    .corner_radius(10.0)
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_min_width(SIDE_W);
+                        ui.set_max_width(SIDE_W);
+                        content(ui);
+                    });
+            });
+        if let Some(r) = r {
+            self.rect = r.response.rect;
+        }
+        self.sub_open = self.want && !egui::containers::menu::MenuState::is_deepest_open_sub_menu(&ctx, id);
+        self.over = ctx
+            .pointer_hover_pos()
+            .and_then(|p| ctx.layer_id_at(p))
+            .is_some_and(|l| matches!(l.order, egui::Order::Foreground | egui::Order::Tooltip));
+        if !open {
+            self.want = false;
+            self.dismissed = Some(self.now);
+        }
+    }
+}
+
 // ------------------------------------------------------------ controllers panel
 
-const MEASURE_TIP: &str = "A minute and a half: turns the camera at 25 stick positions, then nudges it up, down and diagonally, and measures how fast the picture moves, so the mouse turns the camera exactly as far as it moved. First, in the game, stand still in an open place facing a detailed, distant view with nothing moving.";
+const MEASURE_TIP: &str = "A bit over a minute: turns the camera at 25 stick positions, then nudges it up, down and diagonally, and measures how fast the picture moves, so the mouse turns the camera exactly as far as it moved. First, in the game, stand still in an open place facing a detailed, distant view with nothing moving.";
 
 fn response_label(c: f32) -> String {
     match c {
@@ -720,7 +1004,14 @@ fn response_label(c: f32) -> String {
     }
 }
 
-/// Key map window state: the action waiting for a key, and what came in.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum KeymapTab {
+    #[default]
+    Keys,
+    Settings,
+}
+
+/// Key map state: the action waiting for a key, and what came in.
 #[derive(Default)]
 pub struct KeymapState {
     pub learning: Option<&'static str>,
@@ -733,6 +1024,253 @@ pub struct KeymapState {
     /// Keys and aim button before the last bulk change, and whose they were.
     undo: Option<(String, crate::keymap::Map, String)>,
     note: String,
+    tab: KeymapTab,
+    /// Drawn over the picture (not in its own window).
+    over: bool,
+    /// The pointer is on it.
+    hovered: bool,
+    /// Being dragged: where it is (points from the right and top edges).
+    drag: Option<(f32, f32)>,
+}
+
+impl KeymapState {
+    /// While waiting for a key: take the press. These are the focused window's
+    /// own events, so nothing typed elsewhere is involved. `pointer`: physical px.
+    pub fn learn(&mut self, ev: &WindowEvent, pointer: (f64, f64), ppp: f32) -> bool {
+        use winit::event::{ElementState, MouseButton};
+        use winit::platform::scancode::PhysicalKeyExtScancode;
+        if self.learning.is_none() {
+            return false;
+        }
+        let code = match ev {
+            WindowEvent::Focused(false) => {
+                self.learning = None;
+                return false;
+            }
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => {
+                if event.state != ElementState::Pressed || event.repeat {
+                    return true;
+                }
+                event.physical_key.to_scancode()
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => {
+                let at = egui::pos2(pointer.0 as f32 / ppp, pointer.1 as f32 / ppp);
+                if self.cancel_rect.is_some_and(|r| r.contains(at)) {
+                    return false;
+                }
+                match button {
+                    MouseButton::Left => Some(272),
+                    MouseButton::Right => Some(273),
+                    MouseButton::Middle => Some(274),
+                    MouseButton::Back => Some(275),
+                    MouseButton::Forward => Some(276),
+                    MouseButton::Other(c) => Some(*c as u32),
+                }
+            }
+            _ => return false,
+        };
+        if let Some(c) = code.and_then(|c| u16::try_from(c).ok()) {
+            self.pressed = Some(c);
+        }
+        true
+    }
+
+    /// What the size depends on (the pop-out window refits when it changes).
+    pub fn layout_key(&self) -> (bool, bool) {
+        (self.editing, self.tab == KeymapTab::Settings)
+    }
+
+    /// Over the picture: a see-through panel, dragged by any bare part, that is only
+    /// looked at while the mouse belongs to the game.
+    fn show_over(&mut self, ui: &egui::Ui, inp: &InputInfo, top: f32, actions: &mut Vec<MenuAction>) {
+        self.over = true;
+        let ctx = ui.ctx().clone();
+        let screen = ui.max_rect();
+        let playing = inp.playing();
+        let (mut right, mut down) = self.drag.or(inp.keymap_pos).unwrap_or((28.0, 28.0 + top));
+        right = right.clamp(0.0, (screen.width() - 120.0).max(0.0));
+        down = down.clamp(top, (screen.height() - 80.0).max(top));
+        let solid = inp.keymap_opacity.clamp(0.0, 1.0);
+        let r = egui::Area::new(egui::Id::unique("keymap-over"))
+            .order(egui::Order::Middle)
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(egui::pos2(screen.right() - right, screen.top() + down))
+            .interactable(!playing)
+            // Any bare part of it is the handle.
+            .sense(egui::Sense::click_and_drag())
+            .show(&ctx, |ui| {
+                glass_widgets(ui.style_mut());
+                // The text fades too, but stays readable.
+                ui.multiply_opacity(0.6 + 0.4 * solid);
+                egui::Frame::new()
+                    .fill(egui::Color32::from_black_alpha((solid * 255.0) as u8))
+                    .corner_radius(10.0)
+                    .inner_margin(egui::Margin::same(14))
+                    .show(ui, |ui| {
+                        let room = (screen.bottom() - 28.0 - ui.min_rect().top()).max(160.0);
+                        egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| keymap_ui(ui, inp, self, actions));
+                    });
+            });
+        self.hovered = !playing && ctx.pointer_hover_pos().is_some_and(|p| r.response.rect.contains(p));
+        let (dragged, dropped) = (r.response.drag_delta(), r.response.drag_stopped());
+        if r.response.dragged() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if dragged != egui::Vec2::ZERO {
+            self.drag = Some((right - dragged.x, down + dragged.y));
+        }
+        if dropped {
+            if let Some((x, y)) = self.drag.take() {
+                let (x, y) = (x.round(), y.round());
+                actions.push(MenuAction::SetPref("keymap_pos", format!("{x:.0},{y:.0}")));
+                // Until the setting comes back with the next frame.
+                self.drag = Some((x, y));
+            }
+        } else if self.drag == inp.keymap_pos {
+            self.drag = None;
+        }
+    }
+}
+
+/// A slider that reports its value when let go (and on clicks and typing), so
+/// dragging doesn't save the setting dozens of times.
+fn setting_slider(ui: &mut egui::Ui, label: &str, tip: &str, value: f32, range: std::ops::RangeInclusive<f32>, log: bool, fmt: impl Fn(f64) -> String) -> Option<f32> {
+    let id = ui.scope_id().with(label);
+    let mut v = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(value);
+    ui.label(label).on_hover_text(tip);
+    let r = ui.add(egui::Slider::new(&mut v, range).logarithmic(log).custom_formatter(move |v, _| fmt(v))).on_hover_text(tip);
+    ui.end_row();
+    if r.dragged() {
+        ui.data_mut(|d| d.insert_temp(id, v));
+        return None;
+    }
+    ui.data_mut(|d| d.remove::<f32>(id));
+    ((r.changed() || r.drag_stopped()) && (v - value).abs() > 1e-6).then_some(v)
+}
+
+/// Camera speed against stick tilt, as measured.
+fn response_plot(ui: &mut egui::Ui, r: &crate::response::Response) {
+    let (resp, p) = ui.allocate_painter(egui::vec2(190.0, 96.0), egui::Sense::hover());
+    let b = resp.rect.shrink(4.0);
+    p.rect_filled(resp.rect, 6.0, egui::Color32::from_white_alpha(8));
+    let at = |s: f32, v: f32| egui::pos2(b.left() + s * b.width(), b.bottom() - v.clamp(0.0, 1.0) * b.height());
+    for (vertical, col) in [(false, C_PICTURE), (true, C_AUDIO)] {
+        let pts = (0..=60)
+            .map(|i| {
+                let s = i as f32 / 60.0;
+                let g = r.forward(s);
+                at(s, if vertical { r.y * g.powf(r.yp) } else { g })
+            })
+            .collect();
+        p.add(egui::Shape::line(pts, egui::Stroke::new(1.6, col)));
+    }
+    resp.on_hover_text("Camera speed against stick tilt");
+}
+
+/// The Settings tab: this game's mouse, stick and controller settings.
+fn control_settings_ui(ui: &mut egui::Ui, inp: &InputInfo, actions: &mut Vec<MenuAction>) {
+    let mut set = |k: &'static str, v: String| actions.push(MenuAction::SetGame(k, v));
+    ui.set_min_width(400.0);
+    ui.label(egui::RichText::new("Mouse").strong());
+    ui.horizontal(|ui| {
+        for (m, label) in [("hybrid", "Stick, gyro to aim"), ("stick", "Right stick"), ("gyro", "Gyro")] {
+            if ui.add(egui::Button::selectable(inp.mouse_mode == m, label)).clicked() {
+                set("mouse_mode", m.into());
+            }
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label("Aim button");
+        for b in ["ZL", "ZR", "L", "R"] {
+            if ui.add(egui::Button::selectable(inp.aim_button == b, b)).clicked() {
+                set("aim_button", b.into());
+            }
+        }
+        ui.add_space(8.0);
+        if ui.add(egui::Button::selectable(inp.mouse_invert_y, "Invert vertical")).clicked() {
+            set("mouse_invert_y", (!inp.mouse_invert_y).to_string());
+        }
+    });
+    ui.spacing_mut().slider_width = 170.0;
+    egui::Grid::new("control-sliders").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+        if let Some(v) = setting_slider(ui, "Camera sensitivity", "How much full-tilt turning 1000 mouse counts buy", inp.mouse_stick_sens, 0.05..=1.5, true, |v| format!("{v:.2} s")) {
+            set("mouse_stick_sens2", format!("{v:.3}"));
+        }
+        if let Some(v) = setting_slider(ui, "Gyro aim speed", "Degrees the controller turns per mouse count", inp.mouse_gyro_sens, 0.005..=0.2, true, |v| format!("{v:.3}°")) {
+            set("mouse_gyro_sens", format!("{v:.4}"));
+        }
+        if let Some(v) = setting_slider(ui, "Catch-up", "How quickly owed turning is sent: lower is snappier, higher is smoother", inp.mouse_catchup_ms, 3.0..=40.0, false, |v| format!("{v:.0} ms")) {
+            set("mouse_catchup_ms", format!("{v:.0}"));
+        }
+        if let Some(v) = setting_slider(ui, "Longest catch-up", "After a very fast flick, keep turning at full tilt for at most this long", inp.mouse_max_owed, 0.1..=1.5, false, |v| format!("{v:.2} s")) {
+            set("mouse_max_owed", format!("{v:.2}"));
+        }
+        if inp.response.is_none() {
+            if let Some(v) = setting_slider(ui, "Game dead zone", "The game's own stick dead zone", inp.mouse_deadzone, 0.0..=0.4, false, |v| format!("{:.0}%", v * 100.0)) {
+                set("mouse_deadzone", format!("{v:.3}"));
+            }
+            if let Some(v) = setting_slider(ui, "Game response", "How the game turns the stick into camera speed (1 = straight, 2 = squared)", inp.mouse_curve, 0.5..=3.0, false, |v| format!("{v:.2}")) {
+                set("mouse_game_curve", format!("{v:.2}"));
+            }
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("Stick response").strong());
+    ui.horizontal(|ui| {
+        if let Some(r) = &inp.response {
+            response_plot(ui, r);
+        }
+        ui.vertical(|ui| {
+            if let Some(r) = &inp.response {
+                ui.label(format!("Dead zone {:.0}%, full at {:.0}%", r.deadzone() * 100.0, r.full_at() * 100.0));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Horizontal").color(C_PICTURE).small());
+                    ui.label(egui::RichText::new(format!("Vertical {:.0}%", r.y * 100.0)).color(C_AUDIO).small());
+                });
+                ui.horizontal(|ui| {
+                    for (axial, label) in [(false, "Round"), (true, "Separate axes")] {
+                        if ui.add(egui::Button::selectable(r.axial == axial, label)).clicked() {
+                            let mut v = r.clone();
+                            v.axial = axial;
+                            set("stick_response", v.encode());
+                        }
+                    }
+                });
+            } else {
+                ui.label(egui::RichText::new("Not measured: set by hand above").weak());
+            }
+        });
+    });
+    let mut other = Vec::new();
+    ui.horizontal(|ui| {
+        let label = if inp.response.is_some() { "Measure again" } else { "Measure" };
+        if ui.button(label).on_hover_text(MEASURE_TIP).clicked() {
+            other.push(MenuAction::MeasureStick);
+        }
+        if inp.response.is_some() && ui.button("Forget").on_hover_text("Back to setting it by hand").clicked() {
+            other.push(MenuAction::ForgetStick);
+        }
+    });
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new("Controller").strong());
+    ui.horizontal(|ui| {
+        for (k, on, label) in [
+            ("gyro", inp.gyro, "Gyro"),
+            ("gyro_invert_pitch", inp.invert_pitch, "Invert up/down"),
+            ("gyro_invert_yaw", inp.invert_yaw, "Invert left/right"),
+            ("swap_ab", inp.swap_ab, "Xbox layout"),
+        ] {
+            if ui.add(egui::Button::selectable(on, label)).clicked() {
+                set(k, (!on).to_string());
+            }
+        }
+    });
+    egui::Grid::new("pad-sliders").num_columns(2).spacing([14.0, 6.0]).show(ui, |ui| {
+        if let Some(v) = setting_slider(ui, "Gyro sensitivity", "The controller's own gyro", inp.gyro_gain, 0.25..=4.0, true, |v| format!("{v:.2}x")) {
+            set("gyro_gain", format!("{v:.2}"));
+        }
+    });
+    actions.extend(other);
 }
 
 /// Input > Keyboard & mouse > Key map…: every button, what it does in this
@@ -768,6 +1306,13 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
     }
     ks.cancel_rect = None;
 
+    let playing = ks.over && inp.playing();
+    if playing {
+        ks.learning = None;
+        // Compact: only to look at.
+        ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
+        ui.spacing_mut().interact_size.y = 17.0;
+    }
     let state = if !inp.kbm {
         "Keyboard & mouse is off for this game"
     } else if k.captured && k.mouse == "gyro" {
@@ -777,7 +1322,35 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
     } else {
         "Not captured: click into LookinGlass or press Right Ctrl"
     };
-    ui.label(egui::RichText::new(format!("Game: {}", inp.game)).strong());
+    ui.horizontal(|ui| {
+        if playing {
+            ui.label(egui::RichText::new(&inp.game).strong().size(15.0));
+            return;
+        }
+        egui::ComboBox::from_id_salt("game").selected_text(egui::RichText::new(&inp.game).strong()).show_ui(ui, |ui| {
+            for g in &inp.games {
+                if ui.selectable_label(*g == inp.game, g).clicked() && *g != inp.game {
+                    actions.push(MenuAction::SelectGame(g.clone()));
+                }
+            }
+        });
+        for (t, label) in [(KeymapTab::Keys, "Keys"), (KeymapTab::Settings, "Settings")] {
+            if ui.add(egui::Button::selectable(ks.tab == t, label)).clicked() {
+                ks.tab = t;
+                ks.learning = None;
+            }
+        }
+        if ks.over {
+            ui.add_space(16.0);
+            if ui.button("Pop out").on_hover_text("Open it as its own window, e.g. on another display").clicked() {
+                actions.push(MenuAction::PopOutKeyMap);
+                actions.push(MenuAction::ShowKeyMap(false));
+            }
+            if ui.button("Close  K").clicked() {
+                actions.push(MenuAction::ShowKeyMap(false));
+            }
+        }
+    });
     ui.label(egui::RichText::new(state).weak());
     if inp.available && !k.rebind {
         ui.label(
@@ -785,6 +1358,22 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
                 .color(ui.visuals().warn_fg_color),
         );
     }
+    if ks.tab == KeymapTab::Settings && !playing {
+        ui.add_space(6.0);
+        control_settings_ui(ui, inp, actions);
+        ui.add_space(6.0);
+        transparency_slider(ui, inp, ks.over, actions);
+        return;
+    }
+    // This game's settings at a glance.
+    let mode = match inp.mouse_mode.as_str() {
+        "stick" => "mouse: stick".into(),
+        "gyro" => "mouse: gyro".into(),
+        _ => format!("mouse: stick, gyro with {}", inp.aim_button),
+    };
+    let glance = format!("{mode}  ·  camera {:.2} s  ·  gyro {:.3}°  ·  catch-up {:.0} ms", inp.mouse_stick_sens, inp.mouse_gyro_sens, inp.mouse_catchup_ms);
+    ui.label(egui::RichText::new(glance).weak().small());
+    if !playing {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt("controls").selected_text(list.map_or("No control list", |l| l.title.as_str())).show_ui(ui, |ui| {
@@ -816,22 +1405,26 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
         }
         ui.toggle_value(&mut ks.editing, "Edit names");
     });
+    }
     ui.add_space(6.0);
     let mut names = inp.names.clone();
     let mut names_changed = false;
     let lit = egui::Color32::from_rgb(74, 222, 128);
-    egui::Grid::new("keymap").num_columns(3).spacing([18.0, 4.0]).striped(true).show(ui, |ui| {
+    egui::Grid::new("keymap").num_columns(3).spacing([18.0, if playing { 2.0 } else { 4.0 }]).striped(true).show(ui, |ui| {
         for h in ["Button", "In game", "Keys"] {
             ui.label(egui::RichText::new(h).weak().small());
         }
         ui.end_row();
         for (id, what) in keymap::ACTIONS {
             let keys: Vec<u16> = map.iter().filter(|(_, a)| *a == id).map(|(c, _)| *c).collect();
+            if playing && keys.is_empty() {
+                continue;
+            }
             let held = keys.iter().any(|c| k.held.contains(c));
             let text = egui::RichText::new(*what).size(13.0);
             ui.label(if held { text.color(lit).strong() } else { text });
             let from_list = list.and_then(|l| l.names.get(id)).map_or("", String::as_str);
-            if ks.editing {
+            if ks.editing && !playing {
                 let mut t = names.get(id).cloned().unwrap_or_default();
                 if ui.add(egui::TextEdit::singleline(&mut t).hint_text(from_list).desired_width(180.0)).changed() {
                     names.insert(id, t);
@@ -855,6 +1448,9 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
                         changed = true;
                     }
                 }
+                if playing {
+                    return;
+                }
                 if ks.learning == Some(*id) {
                     let r = ui.button(egui::RichText::new("Press a key or mouse button (cancel)").color(lit).size(12.0));
                     ks.cancel_rect = Some(r.rect);
@@ -875,6 +1471,9 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
             ui.end_row();
         }
     });
+    if playing {
+        return;
+    }
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if ui.add_enabled(map != keymap::defaults(), egui::Button::new("Reset to defaults")).clicked() {
@@ -895,6 +1494,7 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
         // Always there, so a note doesn't change the window's height.
         ui.label(egui::RichText::new(if ks.note.is_empty() { " " } else { &ks.note }).weak().small());
     });
+    transparency_slider(ui, inp, ks.over, actions);
     if changed {
         actions.push(MenuAction::SetGame("bindings", keymap::encode(&map)));
     }
@@ -904,6 +1504,21 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
     if names_changed {
         actions.push(MenuAction::SetGame("names", crate::controls::encode_names(&names)));
     }
+}
+
+/// How see-through the key map over the picture is (saved for all games).
+fn transparency_slider(ui: &mut egui::Ui, inp: &InputInfo, over: bool, actions: &mut Vec<MenuAction>) {
+    if !over {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("Transparency").weak());
+        let mut t = (1.0 - inp.keymap_opacity) * 100.0;
+        // Straight away: the panel shows what it does.
+        if ui.add(egui::Slider::new(&mut t, 0.0..=90.0).custom_formatter(|v, _| format!("{v:.0}%"))).changed() {
+            actions.push(MenuAction::SetPref("keymap_opacity", format!("{:.2}", 1.0 - t / 100.0)));
+        }
+    });
 }
 
 /// A submenu with a text box: clicks inside don't close it (egui menus close
@@ -1068,11 +1683,11 @@ fn banner(ui: &mut egui::Ui, text: &str, progress: Option<f32>, top: f32) {
 
 /// Top-left: the performance panel and/or the controller panel, each at its
 /// own level (Settings ▸ Performance overlay / Controller overlay).
-fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
+fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32, left: f32) -> f32 {
     let screen = ui.max_rect();
-    let rect = egui::Rect::from_min_max(screen.min + egui::vec2(14.0, 14.0 + top), screen.max - egui::vec2(14.0, 14.0));
+    let rect = egui::Rect::from_min_max(screen.min + egui::vec2(14.0 + left, 14.0 + top), screen.max - egui::vec2(14.0, 14.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
-    // Plain text: selectable labels would swallow the right-click that opens the menu.
+    // Plain text: selectable labels would swallow clicks meant for the picture.
     child.style_mut().interaction.selectable_labels = false;
     if d.level != OverlayLevel::Off {
         panel_frame().show(&mut child, |ui| performance_section(ui, d));
@@ -1081,6 +1696,7 @@ fn perf_panel(ui: &mut egui::Ui, d: &PerfData, top: f32) {
     if let Some(c) = d.controller.as_ref().filter(|_| d.controller_level != OverlayLevel::Off) {
         panel_frame().show(&mut child, |ui| controller_section(ui, c, d.controller_level));
     }
+    child.min_rect().bottom()
 }
 
 /// "a · b · c" in one line, each piece in its own colour.
@@ -1249,7 +1865,7 @@ fn graph(ui: &mut egui::Ui, series: &[(&Vec<f32>, egui::Color32)], y0: f32, y1: 
 /// Menu-bar height in points.
 pub const MENUBAR_H: f32 = 24.0;
 
-/// The menu groups, shared by the right-click menu and the menu bar.
+/// The menu groups, shared by the left-edge menu and the menu bar.
 struct Menus<'a> {
     info: &'a MenuInfo,
     monitors: &'a [(usize, winit::monitor::MonitorHandle)],
@@ -1317,7 +1933,7 @@ impl Menus<'_> {
         }
     }
 
-    /// The menu groups shared by the menu bar and the context menu.
+    /// The menu groups shared by the menu bar and the left-edge menu.
     fn groups(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Picture", |ui| self.picture(ui));
         ui.menu_button("Sound", |ui| self.sound(ui));
@@ -1533,13 +2149,15 @@ impl Menus<'_> {
                     }
                 }
             });
+            // Always clickable: if it can't start, it says why over the picture.
+            let label = if inp.response.is_some() { "Measure stick response again" } else { "Measure stick response" };
+            if ui.button(label).on_hover_text(MEASURE_TIP).clicked() {
+                self.act(ui, MenuAction::MeasureStick);
+            }
             if let Some(r) = &inp.response {
                 let t = format!("Game response: measured (dead zone {:.0}%, full at {:.0}%)", r.deadzone() * 100.0, r.full_at() * 100.0);
                 ui.menu_button(t, |ui| {
-                    if ui.add_enabled(st.connected, egui::Button::new("Measure again")).on_hover_text(MEASURE_TIP).clicked() {
-                        self.act(ui, MenuAction::MeasureStick);
-                    }
-                    ui.label(egui::RichText::new(format!("Vertical speed {:.0}% of horizontal", r.y * 100.0)).weak().small());
+                    ui.label(egui::RichText::new(format!("Vertical: {:.0}% of horizontal at full tilt, {:.0}% at half speed", r.y * 100.0, r.y * 0.5f32.powf(r.yp - 1.0) * 100.0)).weak().small());
                     for (axial, label, tip) in [
                         (true, "Stick axes: separate", "The game handles horizontal and vertical by themselves. Try the other one if diagonal aiming pulls towards straight lines or curves away from them."),
                         (false, "Stick axes: round", "The game goes by how far the stick is from the centre. Try the other one if diagonal aiming pulls towards straight lines or curves away from them."),
@@ -1555,9 +2173,6 @@ impl Menus<'_> {
                     }
                 });
             } else {
-                if ui.add_enabled(st.connected, egui::Button::new("Measure stick response")).on_hover_text(MEASURE_TIP).on_disabled_hover_text("Connect to the console first").clicked() {
-                    self.act(ui, MenuAction::MeasureStick);
-                }
                 ui.menu_button(format!("Game deadzone: {:.0}%", inp.mouse_deadzone * 100.0), |ui| {
                     ui.label(
                         egui::RichText::new("The game's own stick deadzone. Raise until the smallest mouse movement turns the camera; lower if small movements jump.")
@@ -1610,8 +2225,15 @@ impl Menus<'_> {
                 self.act(ui, MenuAction::SetGame("mouse_invert_y", (!inp.mouse_invert_y).to_string()));
             }
             ui.separator();
-            if ui.button("Key map…").on_hover_text("Every action and its keys, lit while held; change them here").clicked() {
-                self.act(ui, MenuAction::ShowKeyMap(true));
+            if ui
+                .add(egui::Button::selectable(inp.keymap_open, "Key map over the picture      K"))
+                .on_hover_text("Every action and its keys, lit while held, and this game's settings")
+                .clicked()
+            {
+                self.act(ui, MenuAction::ShowKeyMap(!inp.keymap_open));
+            }
+            if ui.button("Key map in its own window…").clicked() {
+                self.act(ui, MenuAction::PopOutKeyMap);
             }
         });
     }
@@ -1713,7 +2335,7 @@ impl Menus<'_> {
         self.per_profile(ui);
     }
 
-    /// Menu bar's Window menu: the same window commands as the context menu.
+    /// Menu bar's Window menu: the same window commands as the left-edge menu.
     fn window(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(240.0);
         self.window_modes(ui);
@@ -2176,6 +2798,422 @@ mod tests {
         assert!(r.shown("Measure stick response").is_none());
         assert!(!r.texts.iter().any(|t| t.0.starts_with("Game deadzone")));
         assert!(r.shown("Game response: measured (dead zone 20%, full at 90%)").is_some(), "{:?}", r.texts);
+        r.actions.clear();
+        // Also while not connected (the app then says what's missing).
+        r.info.input.stats.as_mut().unwrap().connected = false;
+        r.frame(vec![]);
+        r.click("Measure stick response again");
+        assert!(matches!(r.actions[..], [MenuAction::MeasureStick]), "{:?}", r.actions.len());
+    }
+
+    #[test]
+    fn side_menu_comes_and_goes_with_the_pointer() {
+        let size = egui::vec2(1600.0, 900.0);
+        let mut s = SideMenu::default();
+        s.rect = egui::Rect::from_min_size(egui::pos2(28.0, 300.0), egui::vec2(200.0, 300.0));
+        let at = |x: f32, y: f32| Some(egui::pos2(x, y));
+        s.update(at(400.0, 450.0), size, 0.0, true, false, 0.0);
+        assert!(!s.want, "away from the edge");
+        s.update(at(120.0, 20.0), size, 0.0, true, false, 0.2);
+        assert!(s.want, "top left brings it up");
+        s.update(at(250.0, 450.0), size, 0.0, true, false, 1.0);
+        assert!(s.want, "buffer around it keeps it");
+        // Crossing to a submenu: over another menu layer.
+        s.over = true;
+        s.update(at(500.0, 450.0), size, 9.0, true, false, 5.0);
+        assert!(s.want);
+        s.over = false;
+        s.update(at(700.0, 450.0), size, 0.0, true, false, 6.0);
+        assert!(s.want, "leaves after a moment");
+        s.update(at(700.0, 450.0), size, 0.0, true, false, 6.6);
+        assert!(!s.want);
+        // Around where it will be, and the bottom left corner.
+        for p in [at(270.0, 450.0), at(40.0, 895.0)] {
+            s.update(p, size, 0.0, true, false, 7.0);
+            assert!(s.want, "{p:?}");
+            s.update(at(700.0, 450.0), size, 0.0, true, false, 7.1);
+            s.update(at(700.0, 450.0), size, 0.0, true, false, 7.7);
+            assert!(!s.want);
+        }
+        // Parked at the edge.
+        s.update(at(5.0, 450.0), size, 0.0, true, false, 8.0);
+        assert!(s.want);
+        s.update(at(5.0, 450.0), size, 5.0, true, false, 13.0);
+        s.update(at(5.0, 450.0), size, 5.6, true, false, 13.6);
+        assert!(!s.want, "a parked pointer doesn't hold it");
+        s.update(at(6.0, 450.0), size, 0.0, true, false, 13.7);
+        assert!(s.want, "moving again does");
+        // A flick out of the window that skipped the trigger area.
+        s = SideMenu::default();
+        s.update(at(300.0, 450.0), size, 0.0, true, false, 20.0);
+        assert!(!s.want);
+        s.update(None, size, 0.0, true, false, 20.1);
+        assert!(s.want, "left by the left edge");
+        s.update(None, size, 1.6, true, false, 21.7);
+        s.update(None, size, 2.3, true, false, 22.4);
+        assert!(!s.want, "but not forever");
+        s.update(at(1500.0, 450.0), size, 0.0, true, false, 23.0);
+        s.update(None, size, 0.0, true, false, 23.1);
+        assert!(!s.want, "other edges don't count");
+        // Dismissed: not at once, but when moved there again.
+        s.dismissed = Some(30.0);
+        s.update(at(5.0, 450.0), size, 0.0, true, false, 30.2);
+        assert!(!s.want);
+        s.update(at(5.0, 450.0), size, 2.0, true, false, 32.0);
+        assert!(!s.want, "resting there since the click");
+        s.update(at(6.0, 450.0), size, 0.0, true, false, 32.1);
+        assert!(s.want);
+        s.want = false;
+        s.dismissed = Some(40.0);
+        s.update(at(700.0, 450.0), size, 0.0, true, false, 40.1);
+        s.update(at(5.0, 450.0), size, 0.0, true, false, 40.2);
+        assert!(s.want, "left and came back");
+        s.update(at(5.0, 450.0), size, 0.0, false, false, 41.0);
+        assert!(!s.want, "mouse captured for the game");
+    }
+
+    #[test]
+    fn side_menu_submenus_open_on_hover_to_the_right_and_click() {
+        for (w, h) in [(2048.0f32, 1152.0f32), (900.0, 520.0)] {
+            let ctx = egui::Context::default();
+            let mut info = MenuInfo::default();
+            info.input.available = true;
+            info.input.game = "Zelda".into();
+            let mut st = crate::controller::ControllerStats { enabled: true, bonded: true, state: "waiting".into(), ..Default::default() };
+            st.kbm.supported = true;
+            info.input.stats = Some(st);
+            let mut side = SideMenu { want: true, ..Default::default() };
+            let mut time = 0.0;
+            let mut texts: Vec<(String, egui::Rect)> = vec![];
+            let mut acts: Vec<MenuAction> = vec![];
+            fn walk(s: &egui::Shape, v: &mut Vec<(String, egui::Rect)>) {
+                match s {
+                    egui::Shape::Text(t) => v.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+                    egui::Shape::Vec(x) => x.iter().for_each(|s| walk(s, v)),
+                    _ => {}
+                }
+            }
+            let mut frame = |ev: Vec<egui::Event>, side: &mut SideMenu, texts: &mut Vec<(String, egui::Rect)>, acts: &mut Vec<MenuAction>| {
+                time += 0.05;
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+                    time: Some(time),
+                    events: ev,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    ui.interact(ui.max_rect(), egui::Id::unique("video"), egui::Sense::click());
+                    let mut menus = Menus { info: &info, monitors: &[], current: None, actions: acts };
+                    side.show(ui, |ui| {
+                        menus.window_modes(ui);
+                        ui.separator();
+                        menus.groups(ui);
+                        ui.separator();
+                        menus.quit(ui);
+                    });
+                });
+                out.textures_delta.clear();
+                texts.clear();
+                out.shapes.iter().for_each(|s| walk(&s.shape, texts));
+            };
+            for _ in 0..8 {
+                frame(vec![], &mut side, &mut texts, &mut acts);
+            }
+            assert_eq!(side.alpha, 1.0);
+            assert!((side.rect.left() - SIDE_LEFT).abs() < 1.5, "{:?}", side.rect);
+            assert!((side.rect.center().y - h / 2.0).abs() < 2.0, "{:?}", side.rect);
+            assert!(!side.sub_open);
+            let mut pos = side.rect.center();
+            for label in ["Input", "Console", "Connect / wake now"] {
+                let to = texts.iter().find(|t| t.0.starts_with(label)).unwrap_or_else(|| panic!("{label} not in {texts:?}")).1.center();
+                if label == "Console" {
+                    assert!(side.sub_open && to.x > side.rect.right(), "submenu to the right: {to:?} {:?}", side.rect);
+                }
+                let a = pos;
+                for i in 1..=20 {
+                    pos = a + (to - a) * (i as f32 / 20.0);
+                    frame(vec![egui::Event::PointerMoved(pos)], &mut side, &mut texts, &mut acts);
+                }
+                for _ in 0..6 {
+                    frame(vec![], &mut side, &mut texts, &mut acts);
+                }
+                assert!(side.over, "{label}");
+            }
+            for pressed in [true, false] {
+                let ev = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                frame(vec![ev], &mut side, &mut texts, &mut acts);
+            }
+            assert!(matches!(acts[..], [MenuAction::InputWake]), "{}", acts.len());
+            frame(vec![], &mut side, &mut texts, &mut acts);
+            assert!(!side.want && side.dismissed.is_some(), "a choice closes it");
+        }
+    }
+
+    /// LG_PPM=out.ppm cargo test --release side_menu_picture -- --ignored
+    /// draws the left-edge menu over a gradient, with a submenu open.
+    #[test]
+    #[ignore]
+    fn side_menu_picture() {
+        let Ok(path) = std::env::var("LG_PPM") else { return };
+        let (pw, ph) = (1280u32, 1040u32);
+        let inst = wgpu::Instance::default();
+        let ad = pollster::block_on(inst.request_adapter(&Default::default())).unwrap();
+        let (dev, queue) = pollster::block_on(ad.request_device(&Default::default())).unwrap();
+        let fmt = wgpu::TextureFormat::Rgba8Unorm;
+        let tex = dev.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: fmt,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&Default::default());
+        let mut rend = egui_wgpu::Renderer::new(&dev, fmt, Default::default());
+        let ctx = egui::Context::default();
+        ctx.set_visuals(egui::Visuals::dark());
+        let mut info = MenuInfo::default();
+        info.input.available = true;
+        info.input.game = "Zelda".into();
+        info.input.kbm = true;
+        info.volume = Some((0.5, false));
+        let mut st = crate::controller::ControllerStats { enabled: true, bonded: true, connected: true, state: "connected".into(), ..Default::default() };
+        st.kbm.supported = true;
+        info.input.stats = Some(st);
+        let scene = std::env::var("LG_SCENE").unwrap_or_default();
+        let mut side = SideMenu { want: scene.is_empty(), ..Default::default() };
+        let mut ks = KeymapState { tab: if scene == "settings" { KeymapTab::Settings } else { KeymapTab::Keys }, ..Default::default() };
+        info.input.games = vec!["Default".into(), "Zelda".into()];
+        info.input.control_lists = std::sync::Arc::new(crate::controls::load(None));
+        info.input.controls = "botw".into();
+        info.input.bindings = crate::keymap::defaults();
+        info.input.mouse_mode = "hybrid".into();
+        info.input.aim_button = "ZR".into();
+        info.input.mouse_stick_sens = 0.25;
+        info.input.mouse_gyro_sens = 0.05;
+        info.input.mouse_catchup_ms = 12.0;
+        info.input.mouse_max_owed = 0.5;
+        info.input.gyro_gain = 1.0;
+        info.input.gyro = true;
+        info.input.keymap_opacity = 0.75;
+        info.input.response = crate::response::Response::decode(
+            "round y=0.730 yp=2.018 0.1844:0.0022 0.2500:0.0198 0.3500:0.0813 0.4500:0.1842 0.5500:0.3291 0.6500:0.5149 0.7500:0.7417 0.8500:1.0000",
+        );
+        if let Some(st) = info.input.stats.as_mut() {
+            st.kbm.rebind = true;
+            st.kbm.captured = scene == "playing";
+            st.kbm.held = if scene == "playing" { vec![17, 57] } else { vec![] };
+        }
+        let ppp = 1.25;
+        let mut last = None;
+        for i in 0..20 {
+            let input_y = side.rect.top() + side.rect.height() * 0.62;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(pw as f32 / ppp, ph as f32 / ppp))),
+                time: Some(i as f64 * 0.05),
+                events: if i > 8 && i < 14 { vec![egui::Event::PointerMoved(egui::pos2(90.0 + i as f32, input_y))] } else { vec![] },
+                viewports: [(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() })].into_iter().collect(),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                let r = ui.max_rect();
+                for k in 0..40 {
+                    let x = r.width() * k as f32 / 40.0;
+                    let c = egui::Color32::from_rgb(60 + k * 3, 140, 190u8.saturating_sub(k * 3));
+                    ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(x, 0.0), egui::vec2(r.width() / 40.0 + 1.0, r.height())), 0.0, c);
+                }
+                volume_bar(ui, 0.5, false, None, &mut Vec::new());
+                let mut acts = Vec::new();
+                if !scene.is_empty() {
+                    ks.show_over(ui, &info.input, 0.0, &mut acts);
+                }
+                let mut menus = Menus { info: &info, monitors: &[], current: None, actions: &mut acts };
+                side.show(ui, |ui| {
+                    menus.window_modes(ui);
+                    ui.separator();
+                    menus.groups(ui);
+                    ui.separator();
+                    menus.quit(ui);
+                });
+            });
+            for (id, deltas) in &out.textures_delta.set {
+                for d in deltas {
+                    rend.update_texture(&dev, &queue, *id, d);
+                }
+            }
+            let ppp = out.pixels_per_point;
+            last = Some((ctx.tessellate(out.shapes.clone(), ppp), ppp));
+            let mut out = out;
+            out.textures_delta.clear();
+        }
+        let (prims, ppp) = last.unwrap();
+        let mut enc = dev.create_command_encoder(&Default::default());
+        let sd = egui_wgpu::ScreenDescriptor { size_in_pixels: [pw, ph], pixels_per_point: ppp };
+        rend.update_buffers(&dev, &queue, &mut enc, &prims, &sd);
+        {
+            let pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            });
+            rend.render(&mut pass.forget_lifetime(), &prims, &sd);
+        }
+        let buf = dev.create_buffer(&wgpu::BufferDescriptor { label: None, size: (pw * ph * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pw * 4), rows_per_image: Some(ph) } },
+            tex.size(),
+        );
+        queue.submit([enc.finish()]);
+        buf.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+        dev.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let d = buf.get_mapped_range(..).unwrap().to_vec();
+        let mut ppm = format!("P6 {pw} {ph} 255\n").into_bytes();
+        ppm.extend(d.chunks(4).flat_map(|p| [p[0], p[1], p[2]]));
+        std::fs::write(path, ppm).unwrap();
+    }
+
+    /// The key map over the picture, with a pointer.
+    struct Over {
+        ctx: egui::Context,
+        inp: InputInfo,
+        ks: KeymapState,
+        time: f64,
+        texts: Vec<(String, egui::Rect)>,
+        acts: Vec<MenuAction>,
+    }
+
+    impl Over {
+        fn new() -> Self {
+            let mut inp = InputInfo { keymap_opacity: 0.75, bindings: crate::keymap::defaults(), kbm: true, game: "Zelda".into(), ..Default::default() };
+            inp.games = vec!["Default".into(), "Zelda".into()];
+            inp.mouse_stick_sens = 0.25;
+            inp.mouse_gyro_sens = 0.05;
+            inp.mouse_catchup_ms = 12.0;
+            inp.mouse_max_owed = 0.5;
+            inp.gyro_gain = 1.0;
+            inp.stats = Some(Default::default());
+            let mut o = Self { ctx: Default::default(), inp, ks: Default::default(), time: 0.0, texts: vec![], acts: vec![] };
+            (0..4).for_each(|_| o.frame(vec![]));
+            o
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            self.time += 0.05;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1100.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let (inp, ks, acts) = (&self.inp, &mut self.ks, &mut self.acts);
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                let bg = ui.interact(ui.max_rect(), egui::Id::unique("video"), egui::Sense::click());
+                if bg.double_clicked() {
+                    acts.push(MenuAction::ToggleFullscreen);
+                }
+                ks.show_over(ui, inp, 0.0, acts);
+            });
+            out.textures_delta.clear();
+            fn walk(s: &egui::Shape, v: &mut Vec<(String, egui::Rect)>) {
+                match s {
+                    egui::Shape::Text(t) => v.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+                    egui::Shape::Vec(x) => x.iter().for_each(|s| walk(s, v)),
+                    _ => {}
+                }
+            }
+            self.texts.clear();
+            out.shapes.iter().for_each(|s| walk(&s.shape, &mut self.texts));
+        }
+        fn at(&self, t: &str) -> egui::Rect {
+            self.texts.iter().find(|x| x.0 == t).unwrap_or_else(|| panic!("{t:?} not in {:?}", self.texts)).1
+        }
+        fn button(&mut self, pos: egui::Pos2, pressed: bool) {
+            self.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() },
+            ]);
+        }
+        fn click(&mut self, pos: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.button(pos, true);
+            self.button(pos, false);
+            self.frame(vec![]);
+        }
+    }
+
+    #[test]
+    fn key_map_over_the_picture_is_dragged_by_any_bare_part() {
+        let mut o = Over::new();
+        let before = o.at("Keys");
+        let from = o.at("Button").center();
+        o.frame(vec![egui::Event::PointerMoved(from)]);
+        o.button(from, true);
+        for i in 1..=10 {
+            o.frame(vec![egui::Event::PointerMoved(from + egui::vec2(-30.0 * i as f32, 8.0 * i as f32))]);
+        }
+        o.button(from + egui::vec2(-300.0, 80.0), false);
+        let moved = o.at("Keys").min - before.min;
+        assert!((moved - egui::vec2(-300.0, 80.0)).length() < 8.0, "{moved:?}");
+        let Some(MenuAction::SetPref("keymap_pos", v)) = o.acts.last() else { panic!("position not saved") };
+        let (x, y) = v.split_once(',').unwrap();
+        o.inp.keymap_pos = Some((x.parse().unwrap(), y.parse().unwrap()));
+        (0..3).for_each(|_| o.frame(vec![]));
+        assert!((o.at("Keys").min - before.min - moved).length() < 1.5, "stays where it was dropped");
+        o.acts.clear();
+        // A click on the panel never reaches the picture.
+        let p = o.at("Button").center();
+        o.click(p);
+        o.click(p);
+        assert!(o.acts.is_empty());
+    }
+
+    #[test]
+    fn key_map_settings_sliders_and_toggles_set_the_profile() {
+        let mut o = Over::new();
+        let p = o.at("Settings").center();
+        o.click(p);
+        (0..3).for_each(|_| o.frame(vec![]));
+        let p = o.at("Right stick").center();
+        o.click(p);
+        assert!(matches!(&o.acts[..], [MenuAction::SetGame("mouse_mode", v)] if v == "stick"), "{}", o.acts.len());
+        o.acts.clear();
+        // Drag the camera slider: one change, when let go.
+        let l = o.at("Camera sensitivity");
+        let v = o.at("0.25 s");
+        let (a, b) = (egui::pos2((l.right() + v.left()) / 2.0, v.center().y), egui::pos2(v.left() - 24.0, v.center().y));
+        o.frame(vec![egui::Event::PointerMoved(a)]);
+        o.button(a, true);
+        for i in 1..=6 {
+            o.frame(vec![egui::Event::PointerMoved(a + (b - a) * (i as f32 / 6.0))]);
+        }
+        assert!(o.acts.is_empty(), "nothing saved while dragging");
+        o.button(b, false);
+        o.frame(vec![]);
+        assert!(matches!(&o.acts[..], [MenuAction::SetGame("mouse_stick_sens2", v)] if v.parse::<f32>().unwrap() > 0.5), "{}", o.acts.len());
+        o.acts.clear();
+        let t = o.at("25%");
+        let a = egui::pos2(t.left() - 60.0, t.center().y);
+        o.click(a);
+        assert!(o.acts.iter().any(|a| matches!(a, MenuAction::SetPref("keymap_opacity", _))));
+    }
+
+    #[test]
+    fn key_map_is_only_looked_at_while_playing() {
+        let mut o = Over::new();
+        let keys = o.at("W").center();
+        o.inp.stats.as_mut().unwrap().kbm.captured = true;
+        (0..3).for_each(|_| o.frame(vec![]));
+        assert!(o.texts.iter().all(|t| t.0 != "+" && t.0 != "Settings" && t.0 != "GL"), "{:?}", o.texts);
+        assert!(o.texts.iter().any(|t| t.0 == "W"));
+        o.click(keys);
+        o.click(o.at("W").center());
+        assert!(o.acts.is_empty() && !o.ks.hovered);
     }
 
     const HINT: &str = "New game (e.g. Zelda)";

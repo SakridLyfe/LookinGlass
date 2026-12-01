@@ -180,14 +180,16 @@ off while grabbed.
 
 Input > Keyboard & mouse > Measure stick response. The service holds the right
 stick (`stick` command, at most 2 s at a time, only while LookinGlass is
-focused) at full tilt, centre, 5..95% and full tilt again, right then left;
-LookinGlass tracks the picture's sideways movement on the captured frames
-(block matching, block shifts converted to turning angle, median), and a few
-bisections find the edge of the dead zone. Speeds relative to full tilt become
-a `Response` table (src/response.rs, saved per game as `stick_response`), which
+focused); LookinGlass tracks the picture on the captured frames (block
+matching, block shifts converted to turning angle, median). Tilts up to 40% are
+held, right then left; faster ones are short swings around the starting view
+(nearby scenery elsewhere moves differently, as the camera circles the
+character). A few bisections find the edge of the dead zone. Speeds relative to
+full tilt become a `Response` table (src/response.rs, saved per game), which
 replaces the dead zone and curve settings. A warm-up spin first finds the HUD
-(blocks that stay put while the rest moves) and leaves it out. Short vertical
-and diagonal pushes at the end give the vertical speed and whether the game
+(blocks that stay put while the rest moves) and leaves it out. Vertical and
+diagonal swings at the end give the vertical speed and curve (Zelda: round
+stick, vertical roughly 0.77 * g^2.1 of horizontal g) and whether the game
 treats the stick's axes separately. The raw measurement is written to
 `~/.local/state/lookinglass/stick-<game>.txt`.
 

@@ -118,6 +118,12 @@ fn parse_json(line: &str) -> Option<ControllerStats> {
     })
 }
 
+/// Keys held now, from the service's update between stats.
+fn parse_held(line: &str) -> Option<Vec<u16>> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    (v["type"] == "held").then(|| v["held"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u16).collect()).unwrap_or_default())
+}
+
 /// Connection to the lookinglass-pad service: a background thread keeps it
 /// subscribed (reconnecting every 2 s) and holds the newest stats.
 #[derive(Clone, Default)]
@@ -146,6 +152,10 @@ impl PadClient {
                         let Ok(line) = line else { break };
                         if let Some(st) = parse_json(&line) {
                             *me.latest.lock().unwrap() = Some((Instant::now(), st));
+                        } else if let Some(h) = parse_held(&line) {
+                            if let Some((_, st)) = me.latest.lock().unwrap().as_mut() {
+                                st.kbm.held = h;
+                            }
                         }
                     }
                     *me.writer.lock().unwrap() = None;
@@ -238,6 +248,13 @@ impl ControllerReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn held_keys_update_between_stats() {
+        assert_eq!(parse_held(r#"{"type":"held","held":[17,57]}"#), Some(vec![17, 57]));
+        assert_eq!(parse_held(r#"{"type":"held","held":[]}"#), Some(vec![]));
+        assert_eq!(parse_held(r#"{"type":"ok"}"#), None);
+    }
 
     #[test]
     fn parses_fresh_and_rejects_stale() {

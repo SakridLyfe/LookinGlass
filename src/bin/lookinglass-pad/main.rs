@@ -5,7 +5,8 @@
 //! a raw HCI socket and the input devices). LookinGlass controls it through a
 //! Unix socket with one JSON object per line:
 //!
-//!   -> {"cmd":"subscribe"}           stats every 200 ms: {"type":"stats",...}
+//!   -> {"cmd":"subscribe"}           stats every 200 ms: {"type":"stats",...}, and
+//!                                      {"type":"held","held":[..]} when captured keys change
 //!   -> {"cmd":"enable"} / {"cmd":"disable"}
 //!   -> {"cmd":"pair"}                forget the console and advertise for pairing
 //!   -> {"cmd":"forget"}
@@ -570,6 +571,7 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
                     subscribed = true;
                     let (w, sh) = (w.clone(), sh.clone());
                     std::thread::spawn(move || loop {
+                        let mut held = sh.pad.kbm.held();
                         let mut v: serde_json::Value = serde_json::from_str(&sh.stats.json(
                             sh.enabled.load(Ordering::SeqCst),
                             sh.bond().is_some(),
@@ -581,7 +583,27 @@ fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
                         if writeln!(w.lock().unwrap(), "{line}").is_err() {
                             return;
                         }
-                        std::thread::sleep(Duration::from_millis(200));
+                        // Until the next stats: held keys as soon as they change
+                        // (only ever while captured, see Kbm::held).
+                        let next = Instant::now() + Duration::from_millis(200);
+                        let mut seen = 0;
+                        loop {
+                            let left = next.saturating_duration_since(Instant::now());
+                            if left.is_zero() {
+                                break;
+                            }
+                            seen = sh.pad.wait_change(seen, left);
+                            let now = sh.pad.kbm.held();
+                            if now != held {
+                                let line = serde_json::json!({"type": "held", "held": now});
+                                if writeln!(w.lock().unwrap(), "{line}").is_err() {
+                                    return;
+                                }
+                                held = now;
+                            }
+                            // Mouse movement wakes this too, up to 1000 times a second.
+                            std::thread::sleep(Duration::from_millis(3));
+                        }
                     });
                 }
             }
