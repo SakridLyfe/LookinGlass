@@ -41,14 +41,14 @@ pub enum MenuAction {
     RemoveProfile,
     /// true = force A/V sync, false = prioritize low latency.
     SetAvSync(bool),
-    /// Audio frames per cycle (Settings ▸ Audio buffer).
+    /// Audio frames per cycle (Sound ▸ Audio buffer).
     SetAudioQuantum(u32),
     CenterWindow,
     /// P: step the performance overlay to its next level.
     TogglePerf,
     SetPerfLevel(OverlayLevel),
     SetControllerLevel(OverlayLevel),
-    /// Input ▸ Send to console (Ctrl+I).
+    /// Controls ▸ Send to console (Ctrl+I).
     InputSend(bool),
     /// Forget the console and advertise for pairing.
     InputPair,
@@ -63,12 +63,17 @@ pub enum MenuAction {
     SetGame(&'static str, String),
     SelectGame(String),
     AddGame(String),
+    /// A game with a control list (list id): its names, keys and mouse mode.
+    AddListedGame(String),
     RemoveGame,
     /// Keyboard and mouse back to the desktop (true) or to the console.
     KbmRelease(bool),
     ShowControllers(bool),
     /// Key map over the picture (K), or as its own window.
     ShowKeyMap(bool),
+    /// Key map over the picture, at its Settings tab / its "Add a game" box.
+    OpenControlSettings,
+    OpenAddGame,
     PopOutKeyMap,
     /// A setting that isn't per game (key, value).
     SetPref(&'static str, String),
@@ -544,10 +549,17 @@ impl Overlay {
         self.side.want && !was
     }
 
+    pub fn keymap(&mut self) -> &mut KeymapState {
+        self.dirty = true;
+        &mut self.keymap
+    }
+
     pub fn set_keymap_open(&mut self, v: bool) {
         if v != self.keymap_open {
             self.keymap_open = v;
             self.keymap.learning = None;
+            self.keymap.edit = None;
+            self.keymap.adding = None;
             self.dirty = true;
         }
     }
@@ -996,14 +1008,6 @@ impl SideMenu {
 
 const MEASURE_TIP: &str = "A bit over a minute: turns the camera at 25 stick positions, then nudges it up, down and diagonally, and measures how fast the picture moves, so the mouse turns the camera exactly as far as it moved. First, in the game, stand still in an open place facing a detailed, distant view with nothing moving.";
 
-fn response_label(c: f32) -> String {
-    match c {
-        c if (c - 1.0).abs() < 0.01 => "Linear".into(),
-        c if (c - 2.0).abs() < 0.01 => "Squared (2.0)".into(),
-        c => format!("Curved ({c})"),
-    }
-}
-
 #[derive(Clone, Copy, Default, PartialEq)]
 enum KeymapTab {
     #[default]
@@ -1019,8 +1023,12 @@ pub struct KeymapState {
     pub pressed: Option<u16>,
     /// Where the cancel button is (points), so clicking it isn't bound.
     pub cancel_rect: Option<egui::Rect>,
-    /// Editing the names in the "In game" column.
-    pub editing: bool,
+    /// The "In game" name being edited: game, action, text.
+    edit: Option<(String, &'static str, String)>,
+    /// The name box was just opened: give it the keyboard.
+    edit_focus: bool,
+    /// The "Add a game" box and what's typed in it.
+    adding: Option<String>,
     /// Keys and aim button before the last bulk change, and whose they were.
     undo: Option<(String, crate::keymap::Map, String)>,
     note: String,
@@ -1075,9 +1083,21 @@ impl KeymapState {
         true
     }
 
+    pub fn show_settings(&mut self) {
+        self.tab = KeymapTab::Settings;
+        self.adding = None;
+        self.learning = None;
+    }
+
+    pub fn show_add_game(&mut self) {
+        self.adding = Some(String::new());
+        self.edit_focus = true;
+        self.learning = None;
+    }
+
     /// What the size depends on (the pop-out window refits when it changes).
     pub fn layout_key(&self) -> (bool, bool) {
-        (self.editing, self.tab == KeymapTab::Settings)
+        (self.adding.is_some(), self.tab == KeymapTab::Settings)
     }
 
     /// Over the picture: a see-through panel, dragged by any bare part, that is only
@@ -1171,10 +1191,22 @@ fn response_plot(ui: &mut egui::Ui, r: &crate::response::Response) {
 fn control_settings_ui(ui: &mut egui::Ui, inp: &InputInfo, actions: &mut Vec<MenuAction>) {
     let mut set = |k: &'static str, v: String| actions.push(MenuAction::SetGame(k, v));
     ui.set_min_width(400.0);
+    if ui
+        .add(egui::Button::selectable(inp.kbm, "Use keyboard and mouse"))
+        .on_hover_text("Send this PC's keyboard and mouse as the controller (alongside the controller itself)")
+        .clicked()
+    {
+        set("kbm", (!inp.kbm).to_string());
+    }
+    ui.add_space(6.0);
     ui.label(egui::RichText::new("Mouse").strong());
     ui.horizontal(|ui| {
-        for (m, label) in [("hybrid", "Stick, gyro to aim"), ("stick", "Right stick"), ("gyro", "Gyro")] {
-            if ui.add(egui::Button::selectable(inp.mouse_mode == m, label)).clicked() {
+        for (m, label, tip) in [
+            ("hybrid", "Stick, gyro to aim", "Right stick normally; gyro while the aim button is held (how most Switch games aim)"),
+            ("stick", "Right stick", "Camera / aim through the right stick"),
+            ("gyro", "Gyro only", "The mouse turns the controller, 1:1, for games that aim with motion"),
+        ] {
+            if ui.add(egui::Button::selectable(inp.mouse_mode == m, label)).on_hover_text(tip).clicked() {
                 set("mouse_mode", m.into());
             }
         }
@@ -1206,7 +1238,7 @@ fn control_settings_ui(ui: &mut egui::Ui, inp: &InputInfo, actions: &mut Vec<Men
             set("mouse_max_owed", format!("{v:.2}"));
         }
         if inp.response.is_none() {
-            if let Some(v) = setting_slider(ui, "Game dead zone", "The game's own stick dead zone", inp.mouse_deadzone, 0.0..=0.4, false, |v| format!("{:.0}%", v * 100.0)) {
+            if let Some(v) = setting_slider(ui, "Game dead zone", "The game's own stick dead zone. Raise until the smallest mouse movement turns the camera; lower if small movements jump", inp.mouse_deadzone, 0.0..=0.4, false, |v| format!("{:.0}%", v * 100.0)) {
                 set("mouse_deadzone", format!("{v:.3}"));
             }
             if let Some(v) = setting_slider(ui, "Game response", "How the game turns the stick into camera speed (1 = straight, 2 = squared)", inp.mouse_curve, 0.5..=3.0, false, |v| format!("{v:.2}")) {
@@ -1229,7 +1261,8 @@ fn control_settings_ui(ui: &mut egui::Ui, inp: &InputInfo, actions: &mut Vec<Men
                 });
                 ui.horizontal(|ui| {
                     for (axial, label) in [(false, "Round"), (true, "Separate axes")] {
-                        if ui.add(egui::Button::selectable(r.axial == axial, label)).clicked() {
+                        let tip = "Try the other one if diagonal aiming pulls towards straight lines or curves away from them";
+                        if ui.add(egui::Button::selectable(r.axial == axial, label)).on_hover_text(tip).clicked() {
                             let mut v = r.clone();
                             v.axial = axial;
                             set("stick_response", v.encode());
@@ -1255,7 +1288,7 @@ fn control_settings_ui(ui: &mut egui::Ui, inp: &InputInfo, actions: &mut Vec<Men
     ui.label(egui::RichText::new("Controller").strong());
     ui.horizontal(|ui| {
         for (k, on, label) in [
-            ("gyro", inp.gyro, "Gyro"),
+            ("gyro", inp.gyro, "Motion"),
             ("gyro_invert_pitch", inp.invert_pitch, "Invert up/down"),
             ("gyro_invert_yaw", inp.invert_yaw, "Invert left/right"),
             ("swap_ab", inp.swap_ab, "Xbox layout"),
@@ -1270,12 +1303,16 @@ fn control_settings_ui(ui: &mut egui::Ui, inp: &InputInfo, actions: &mut Vec<Men
             set("gyro_gain", format!("{v:.2}"));
         }
     });
+    if ui.button("Recenter gyro").on_hover_text("The controller's current direction becomes forward").clicked() {
+        other.push(MenuAction::InputRecenter);
+    }
     actions.extend(other);
 }
 
-/// Input > Keyboard & mouse > Key map…: every button, what it does in this
+/// Controls > Key map: every button, what it does in this
 /// game (control list or the user's own names) and its keys, lit while held.
-/// "+" adds a key (press it in this window); clicking a key removes it.
+/// "+" adds a key (press it in this window); clicking a key removes it;
+/// clicking a name changes it.
 pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actions: &mut Vec<MenuAction>) {
     use crate::keymap;
     ui.style_mut().interaction.selectable_labels = false;
@@ -1305,10 +1342,17 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
         }
     }
     ks.cancel_rect = None;
+    let mut names = inp.names.clone();
+    let mut names_changed = false;
+    if ks.edit.as_ref().is_some_and(|e| e.0 != inp.game) {
+        ks.edit = None;
+    }
 
     let playing = ks.over && inp.playing();
     if playing {
         ks.learning = None;
+        ks.edit = None;
+        ks.adding = None;
         // Compact: only to look at.
         ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
         ui.spacing_mut().interact_size.y = 17.0;
@@ -1331,12 +1375,18 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
             for g in &inp.games {
                 if ui.selectable_label(*g == inp.game, g).clicked() && *g != inp.game {
                     actions.push(MenuAction::SelectGame(g.clone()));
+                    ks.adding = None;
                 }
+            }
+            ui.separator();
+            if ui.selectable_label(false, "Add a game…").clicked() {
+                ks.show_add_game();
             }
         });
         for (t, label) in [(KeymapTab::Keys, "Keys"), (KeymapTab::Settings, "Settings")] {
-            if ui.add(egui::Button::selectable(ks.tab == t, label)).clicked() {
+            if ui.add(egui::Button::selectable(ks.tab == t && ks.adding.is_none(), label)).clicked() {
                 ks.tab = t;
+                ks.adding = None;
                 ks.learning = None;
             }
         }
@@ -1358,6 +1408,11 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
                 .color(ui.visuals().warn_fg_color),
         );
     }
+    if ks.adding.is_some() {
+        ui.add_space(6.0);
+        add_game_ui(ui, inp, ks, actions);
+        return;
+    }
     if ks.tab == KeymapTab::Settings && !playing {
         ui.add_space(6.0);
         control_settings_ui(ui, inp, actions);
@@ -1376,8 +1431,9 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
     if !playing {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("controls").selected_text(list.map_or("No control list", |l| l.title.as_str())).show_ui(ui, |ui| {
-            for (id, title) in std::iter::once(("none", "No control list"))
+        ui.label(egui::RichText::new("In-game names").weak());
+        egui::ComboBox::from_id_salt("controls").selected_text(list.map_or("Custom", |l| l.title.as_str())).show_ui(ui, |ui| {
+            for (id, title) in std::iter::once(("none", "Custom"))
                 .chain(inp.control_lists.iter().map(|l| (l.id.as_str(), l.title.as_str())))
             {
                 if ui.selectable_label(inp.controls == id, title).clicked() && inp.controls != id {
@@ -1403,16 +1459,26 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
                 changed = true;
             }
         }
-        ui.toggle_value(&mut ks.editing, "Edit names");
+        if !names.is_empty()
+            && ui.button("Clear my names").on_hover_text("Back to the list's names. Names you typed for this game are forgotten.").clicked()
+        {
+            names.clear();
+            names_changed = true;
+            ks.edit = None;
+        }
     });
     }
     ui.add_space(6.0);
-    let mut names = inp.names.clone();
-    let mut names_changed = false;
     let lit = egui::Color32::from_rgb(74, 222, 128);
     egui::Grid::new("keymap").num_columns(3).spacing([18.0, if playing { 2.0 } else { 4.0 }]).striped(true).show(ui, |ui| {
         for h in ["Button", "In game", "Keys"] {
-            ui.label(egui::RichText::new(h).weak().small());
+            ui.vertical(|ui| {
+                // Room to write a name without the columns moving.
+                if h == "In game" && !playing {
+                    ui.set_min_width(160.0);
+                }
+                ui.label(egui::RichText::new(h).weak().small());
+            });
         }
         ui.end_row();
         for (id, what) in keymap::ACTIONS {
@@ -1424,16 +1490,46 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
             let text = egui::RichText::new(*what).size(13.0);
             ui.label(if held { text.color(lit).strong() } else { text });
             let from_list = list.and_then(|l| l.names.get(id)).map_or("", String::as_str);
-            if ks.editing && !playing {
-                let mut t = names.get(id).cloned().unwrap_or_default();
-                if ui.add(egui::TextEdit::singleline(&mut t).hint_text(from_list).desired_width(180.0)).changed() {
-                    names.insert(id, t);
-                    names_changed = true;
+            let mut edit_next = None;
+            if let Some((_, _, t)) = ks.edit.as_mut().filter(|e| e.1 == *id) {
+                let e = ui.add(egui::TextEdit::singleline(t).hint_text(if from_list.is_empty() { "What it does" } else { from_list }).desired_width(150.0));
+                if std::mem::take(&mut ks.edit_focus) {
+                    e.request_focus();
+                }
+                if e.lost_focus() {
+                    if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                        // The list's own name isn't worth storing, so it stays with the list.
+                        let t = t.trim();
+                        let old = names.get(id).map_or("", String::as_str);
+                        let new = if t == from_list { "" } else { t };
+                        if new != old {
+                            if new.is_empty() { names.remove(id) } else { names.insert(id, new.to_string()) };
+                            names_changed = true;
+                        }
+                    }
+                    ks.edit = None;
+                    if ui.input(|i| i.key_pressed(egui::Key::Tab) && !i.modifiers.shift) {
+                        edit_next = keymap::ACTIONS.iter().skip_while(|a| a.0 != *id).nth(1).map(|a| a.0);
+                    }
                 }
             } else {
-                let t = names.get(id).map_or(from_list, String::as_str);
-                let t = egui::RichText::new(t).size(13.0);
-                ui.label(if held { t.color(lit) } else { t });
+                let name = names.get(id).map_or(from_list, String::as_str);
+                let t = egui::RichText::new(name).size(13.0);
+                if playing {
+                    ui.label(if held { t.color(lit) } else { t });
+                } else {
+                    let t = if name.is_empty() { egui::RichText::new("Name it").size(12.0).color(ui.visuals().weak_text_color().gamma_multiply(0.6)) } else { t };
+                    let l = egui::Label::new(if held { t.color(lit) } else { t }).sense(egui::Sense::click());
+                    if ui.add(l).on_hover_cursor(egui::CursorIcon::Text).on_hover_text("Click to write what it does in this game").clicked() {
+                        edit_next = Some(*id);
+                    }
+                }
+            }
+            if let Some(next) = edit_next {
+                let now = names.get(next).cloned().or_else(|| list.and_then(|l| l.names.get(next).cloned())).unwrap_or_default();
+                ks.edit = Some((inp.game.clone(), next, now));
+                ks.edit_focus = true;
+                ks.learning = None;
             }
             ui.horizontal(|ui| {
                 for c in keys {
@@ -1459,6 +1555,7 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
                     }
                 } else if ui.button(egui::RichText::new("+").size(12.0)).on_hover_text("Add a key").clicked() {
                     ks.learning = Some(*id);
+                    ks.edit = None;
                     ks.note.clear();
                 }
             });
@@ -1506,6 +1603,47 @@ pub fn keymap_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actio
     }
 }
 
+/// "Add a game": one with a control list, or any other under its own name.
+fn add_game_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actions: &mut Vec<MenuAction>) {
+    ui.set_min_width(400.0);
+    ui.label(egui::RichText::new("Add a game").strong());
+    let Some(text) = ks.adding.as_mut() else { return };
+    let mut done = false;
+    let e = ui.add(egui::TextEdit::singleline(text).hint_text("Search, or type any game's name").desired_width(280.0));
+    if std::mem::take(&mut ks.edit_focus) {
+        e.request_focus();
+    }
+    let enter = e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let typed = text.trim().to_string();
+    let found: Vec<_> = inp.control_lists.iter().filter(|l| l.found_by(&typed)).collect();
+    ui.add_space(4.0);
+    for l in &found {
+        if ui.button(&l.title).on_hover_text("Adds it with its in-game names and suggested keys").clicked() {
+            actions.push(MenuAction::AddListedGame(l.id.clone()));
+            done = true;
+        }
+    }
+    ui.add_space(4.0);
+    if typed.is_empty() {
+        ui.label(egui::RichText::new("Not in the list? Type its name to add it as a custom game.").weak().small());
+    } else {
+        let exists = inp.games.contains(&typed);
+        let b = egui::Button::new(format!("Add \"{typed}\" as a custom game"));
+        if ui.add_enabled(!exists, b).clicked() || (enter && !exists) {
+            actions.push(MenuAction::AddGame(typed.clone()));
+            done = true;
+        }
+        let why = if exists { "You already have a game with this name." } else { "Starts from the current game's settings and keys; you write what the buttons do." };
+        ui.label(egui::RichText::new(why).weak().small());
+    }
+    ui.add_space(6.0);
+    done |= ui.button("Cancel").clicked();
+    if done {
+        ks.adding = None;
+        ks.tab = KeymapTab::Keys;
+    }
+}
+
 /// How see-through the key map over the picture is (saved for all games).
 fn transparency_slider(ui: &mut egui::Ui, inp: &InputInfo, over: bool, actions: &mut Vec<MenuAction>) {
     if !over {
@@ -1545,7 +1683,7 @@ fn arrow_button(ui: &mut egui::Ui, up: bool, enabled: bool) -> egui::Response {
     r
 }
 
-/// Input ▸ Controllers…: player slots like Steam's controller order, drawn in
+/// Controls ▸ Controllers…: player slots like Steam's controller order, drawn in
 /// its own window (panel.rs) so it can sit beside the game.
 pub fn controllers_ui(ui: &mut egui::Ui, inp: &InputInfo, actions: &mut Vec<MenuAction>) {
     let st = inp.stats.clone().unwrap_or_default();
@@ -1938,13 +2076,13 @@ impl Menus<'_> {
         ui.menu_button("Picture", |ui| self.picture(ui));
         ui.menu_button("Sound", |ui| self.sound(ui));
         ui.menu_button("Source", |ui| self.source(ui));
-        ui.menu_button("Input", |ui| self.input(ui));
+        ui.menu_button("Controls", |ui| self.controls(ui));
         ui.menu_button(self.record_title(), |ui| self.record(ui));
         ui.menu_button("Settings", |ui| self.settings(ui));
     }
 
-    /// Input: send a controller to the console through the lookinglass-pad service.
-    fn input(&mut self, ui: &mut egui::Ui) {
+    /// Controls: send a controller to the console through the lookinglass-pad service.
+    fn controls(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(300.0);
         let inp = &self.info.input;
         if !inp.available {
@@ -1970,10 +2108,11 @@ impl Menus<'_> {
         ui.label(egui::RichText::new(inp.status()).weak().small());
         ui.separator();
         self.game_menu(ui);
+        self.kbm_items(ui, &st);
+        ui.separator();
         if ui.button("Controllers…").clicked() {
             self.act(ui, MenuAction::ShowControllers(true));
         }
-        self.kbm_menu(ui, &st);
         ui.menu_button("Console", |ui| {
             ui.set_min_width(280.0);
             let connected = st.state == "connected" || st.state == "connecting";
@@ -2015,232 +2154,85 @@ impl Menus<'_> {
                 .small(),
             );
         });
-        ui.menu_button("Motion", |ui| {
-            ui.set_min_width(240.0);
-            if ui.add(egui::Button::selectable(inp.gyro, "Gyro")).on_hover_text("Send the controller's motion sensors").clicked() {
-                self.act(ui, MenuAction::SetGame("gyro", (!inp.gyro).to_string()));
-            }
-            ui.add_enabled_ui(inp.gyro, |ui| {
-                if ui.add(egui::Button::selectable(inp.invert_pitch, "Invert vertical")).clicked() {
-                    self.act(ui, MenuAction::SetGame("gyro_invert_pitch", (!inp.invert_pitch).to_string()));
-                }
-                if ui.add(egui::Button::selectable(inp.invert_yaw, "Invert horizontal")).clicked() {
-                    self.act(ui, MenuAction::SetGame("gyro_invert_yaw", (!inp.invert_yaw).to_string()));
-                }
-                ui.menu_button(format!("Sensitivity: {:.2}×", inp.gyro_gain), |ui| {
-                    for g in [0.5f32, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0] {
-                        let label = if g == 1.0 { "1× (real controller)".to_string() } else { format!("{g}×") };
-                        if ui.add(egui::Button::selectable((inp.gyro_gain - g).abs() < 0.01, label)).clicked() {
-                            self.act(ui, MenuAction::SetGame("gyro_gain", g.to_string()));
-                        }
-                    }
-                });
-                if ui.button("Recenter").on_hover_text("The controller's current direction becomes forward").clicked() {
-                    self.act(ui, MenuAction::InputRecenter);
-                }
-            });
-        });
-        ui.menu_button("Buttons", |ui| {
-            ui.set_min_width(300.0);
-            if ui.add(egui::Button::selectable(!inp.swap_ab, "Nintendo positions (A right, B bottom)")).clicked() {
-                self.act(ui, MenuAction::SetGame("swap_ab", "false".into()));
-            }
-            if ui.add(egui::Button::selectable(inp.swap_ab, "Xbox-style (A bottom, B right)")).clicked() {
-                self.act(ui, MenuAction::SetGame("swap_ab", "true".into()));
-            }
-        });
-        ui.separator();
-        ui.label(egui::RichText::new(format!("Controller settings saved for game \"{}\"", inp.game)).weak().small());
     }
 
-    /// Input ▸ Game: game profiles (controller settings per game).
+    /// Controls ▸ Game: game profiles (controller settings per game).
     fn game_menu(&mut self, ui: &mut egui::Ui) {
         let inp = &self.info.input;
-        typing_submenu(ui, format!("Game: {}", inp.game), |ui| {
-            ui.set_min_width(280.0);
-            ui.label(
-                egui::RichText::new("Keyboard & mouse, motion and button settings follow the game").weak().small(),
-            );
+        ui.menu_button(format!("Game: {}", inp.game), |ui| {
+            ui.set_min_width(240.0);
             for g in &inp.games {
                 if ui.add(egui::Button::selectable(*g == inp.game, g)).clicked() && *g != inp.game {
                     self.act(ui, MenuAction::SelectGame(g.clone()));
                 }
             }
             ui.separator();
-            let id = egui::Id::unique("new-game-name");
-            let mut name: String = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
-            ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut name).hint_text("New game (e.g. Zelda)").desired_width(170.0));
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui.button("Add").clicked() || enter) && !name.trim().is_empty() {
-                    self.actions.push(MenuAction::AddGame(name.clone()));
-                    name.clear();
-                    ui.close();
-                }
-            });
-            ui.data_mut(|d| d.insert_temp(id, name));
-            ui.label(egui::RichText::new("A new game starts from the current game's settings").weak().small());
-            if inp.game != "Default" && ui.button(format!("Remove \"{}\"", inp.game)).clicked() {
-                self.act(ui, MenuAction::RemoveGame);
+            if ui.button("Add a game…").clicked() {
+                self.act(ui, MenuAction::OpenAddGame);
+            }
+            if inp.game != "Default" {
+                ui.menu_button(format!("Remove \"{}\"…", inp.game), |ui| {
+                    ui.label(egui::RichText::new("Its keys, names and settings go with it.").small());
+                    if ui.button("Remove").clicked() {
+                        self.act(ui, MenuAction::RemoveGame);
+                    }
+                });
             }
         });
     }
 
-    /// Input ▸ Keyboard & mouse.
-    fn kbm_menu(&mut self, ui: &mut egui::Ui, st: &crate::controller::ControllerStats) {
+    /// Keyboard, mouse and key map: the everyday items. Everything tuned per
+    /// game is in the key map's Settings tab.
+    fn kbm_items(&mut self, ui: &mut egui::Ui, st: &crate::controller::ControllerStats) {
         let inp = &self.info.input;
-        ui.menu_button("Keyboard & mouse", |ui| {
-            ui.set_min_width(320.0);
-            if !st.kbm.supported {
-                ui.label(egui::RichText::new("Needs the updated bridge service: run ./install.sh --service").weak());
-                return;
-            }
-            if ui
-                .add(egui::Button::selectable(inp.kbm, "Use keyboard and mouse"))
-                .on_hover_text("Send this PC's keyboard and mouse as the controller (alongside the controller itself)")
-                .clicked()
-            {
-                self.act(ui, MenuAction::SetGame("kbm", (!inp.kbm).to_string()));
-            }
-            let status = if !inp.kbm {
-                format!("{} keyboard(s), {} mouse/mice found", st.kbm.keyboards, st.kbm.mice)
-            } else if st.kbm.captured {
-                format!("Captured · mouse is the {} · Right Ctrl releases", if st.kbm.mouse == "gyro" { "gyro" } else { "right stick" })
-            } else if st.kbm.released {
-                "Released to the desktop · Right Ctrl takes them back".to_string()
-            } else {
-                "Captured while sending to a connected console".to_string()
-            };
-            ui.label(egui::RichText::new(status).weak().small());
-            if st.kbm.captured && ui.button("Release to the desktop").clicked() {
-                self.act(ui, MenuAction::KbmRelease(true));
-            }
-            if st.kbm.released && ui.button("Capture again").clicked() {
-                self.act(ui, MenuAction::KbmRelease(false));
-            }
-            ui.separator();
-            ui.label(egui::RichText::new("Mouse").weak());
-            for (m, label, tip) in [
-                ("hybrid", "Stick, gyro while aiming", "Right stick normally; gyro while the aim button is held (how most Switch games aim)"),
-                ("stick", "Right stick", "Camera / aim through the right stick"),
-                ("gyro", "Gyro", "The mouse turns the controller, 1:1, for games that aim with motion"),
-            ] {
-                if ui.add(egui::Button::selectable(inp.mouse_mode == m, label)).on_hover_text(tip).clicked() {
-                    self.act(ui, MenuAction::SetGame("mouse_mode", m.into()));
-                }
-            }
-            ui.menu_button(format!("Aim button: {}", inp.aim_button), |ui| {
-                for b in ["ZL", "ZR", "L", "R"] {
-                    if ui.add(egui::Button::selectable(inp.aim_button == b, b)).clicked() {
-                        self.act(ui, MenuAction::SetGame("aim_button", b.into()));
-                    }
-                }
-            });
-            ui.label(egui::RichText::new("Right stick (camera) from the mouse").weak().small());
-            ui.menu_button(format!("Mouse sensitivity: {:.2} s per 1000 counts", inp.mouse_stick_sens), |ui| {
-                ui.label(
-                    egui::RichText::new("How much full-tilt turning 1000 mouse counts buy. The camera turns the whole distance even after fast flicks.")
-                        .weak()
-                        .small(),
-                );
-                for v in [0.1f32, 0.15, 0.25, 0.35, 0.5, 0.75, 1.0] {
-                    if ui.add(egui::Button::selectable((inp.mouse_stick_sens - v).abs() < 0.001, format!("{v} s"))).clicked() {
-                        self.act(ui, MenuAction::SetGame("mouse_stick_sens2", v.to_string()));
-                    }
-                }
-            });
-            // Always clickable: if it can't start, it says why over the picture.
-            let label = if inp.response.is_some() { "Measure stick response again" } else { "Measure stick response" };
-            if ui.button(label).on_hover_text(MEASURE_TIP).clicked() {
-                self.act(ui, MenuAction::MeasureStick);
-            }
-            if let Some(r) = &inp.response {
-                let t = format!("Game response: measured (dead zone {:.0}%, full at {:.0}%)", r.deadzone() * 100.0, r.full_at() * 100.0);
-                ui.menu_button(t, |ui| {
-                    ui.label(egui::RichText::new(format!("Vertical: {:.0}% of horizontal at full tilt, {:.0}% at half speed", r.y * 100.0, r.y * 0.5f32.powf(r.yp - 1.0) * 100.0)).weak().small());
-                    for (axial, label, tip) in [
-                        (true, "Stick axes: separate", "The game handles horizontal and vertical by themselves. Try the other one if diagonal aiming pulls towards straight lines or curves away from them."),
-                        (false, "Stick axes: round", "The game goes by how far the stick is from the centre. Try the other one if diagonal aiming pulls towards straight lines or curves away from them."),
-                    ] {
-                        if ui.add(egui::Button::selectable(r.axial == axial, label)).on_hover_text(tip).clicked() {
-                            let mut v = r.clone();
-                            v.axial = axial;
-                            self.act(ui, MenuAction::SetGame("stick_response", v.encode()));
-                        }
-                    }
-                    if ui.button("Forget it (set by hand)").clicked() {
-                        self.act(ui, MenuAction::ForgetStick);
-                    }
-                });
-            } else {
-                ui.menu_button(format!("Game deadzone: {:.0}%", inp.mouse_deadzone * 100.0), |ui| {
-                    ui.label(
-                        egui::RichText::new("The game's own stick deadzone. Raise until the smallest mouse movement turns the camera; lower if small movements jump.")
-                            .weak()
-                            .small(),
-                    );
-                    for v in [0.0f32, 0.05, 0.08, 0.1, 0.12, 0.15, 0.18, 0.2, 0.25, 0.3] {
-                        if ui.add(egui::Button::selectable((inp.mouse_deadzone - v).abs() < 0.001, format!("{:.0}%", v * 100.0))).clicked() {
-                            self.act(ui, MenuAction::SetGame("mouse_deadzone", v.to_string()));
-                        }
-                    }
-                });
-                ui.menu_button(format!("Game response: {}", response_label(inp.mouse_curve)), |ui| {
-                    ui.label(
-                        egui::RichText::new("How the game turns the stick into camera speed. Raise if slow mouse movement turns too fast compared with fast movement.")
-                            .weak()
-                            .small(),
-                    );
-                    for v in [1.0f32, 1.3, 1.6, 2.0, 2.5, 3.0] {
-                        if ui.add(egui::Button::selectable((inp.mouse_curve - v).abs() < 0.01, response_label(v))).clicked() {
-                            self.act(ui, MenuAction::SetGame("mouse_game_curve", v.to_string()));
-                        }
-                    }
-                });
-            }
-            ui.menu_button(format!("Catch-up: {:.0} ms", inp.mouse_catchup_ms), |ui| {
-                ui.label(egui::RichText::new("How quickly owed turning is sent: lower is snappier, higher is smoother").weak().small());
-                for v in [5.0f32, 8.0, 12.0, 20.0, 30.0] {
-                    if ui.add(egui::Button::selectable((inp.mouse_catchup_ms - v).abs() < 0.1, format!("{v:.0} ms"))).clicked() {
-                        self.act(ui, MenuAction::SetGame("mouse_catchup_ms", v.to_string()));
-                    }
-                }
-            });
-            ui.menu_button(format!("Longest catch-up: {:.2} s", inp.mouse_max_owed), |ui| {
-                ui.label(egui::RichText::new("After a very fast flick, keep turning at full tilt for at most this long").weak().small());
-                for v in [0.15f32, 0.25, 0.5, 0.75, 1.0] {
-                    if ui.add(egui::Button::selectable((inp.mouse_max_owed - v).abs() < 0.001, format!("{v} s"))).clicked() {
-                        self.act(ui, MenuAction::SetGame("mouse_max_owed", v.to_string()));
-                    }
-                }
-            });
-            ui.menu_button(format!("Gyro speed: {:.3}°/count", inp.mouse_gyro_sens), |ui| {
-                for v in [0.01f32, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15] {
-                    if ui.add(egui::Button::selectable((inp.mouse_gyro_sens - v).abs() < 0.0001, format!("{v}°"))).clicked() {
-                        self.act(ui, MenuAction::SetGame("mouse_gyro_sens", v.to_string()));
-                    }
-                }
-            });
-            if ui.add(egui::Button::selectable(inp.mouse_invert_y, "Invert mouse vertical")).clicked() {
-                self.act(ui, MenuAction::SetGame("mouse_invert_y", (!inp.mouse_invert_y).to_string()));
-            }
-            ui.separator();
-            if ui
-                .add(egui::Button::selectable(inp.keymap_open, "Key map over the picture      K"))
-                .on_hover_text("Every action and its keys, lit while held, and this game's settings")
-                .clicked()
-            {
-                self.act(ui, MenuAction::ShowKeyMap(!inp.keymap_open));
-            }
-            if ui.button("Key map in its own window…").clicked() {
-                self.act(ui, MenuAction::PopOutKeyMap);
-            }
-        });
+        if ui
+            .add(egui::Button::selectable(inp.keymap_open, "Key map      K"))
+            .on_hover_text("Every button, what it does in this game and its keys, over the picture")
+            .clicked()
+        {
+            self.act(ui, MenuAction::ShowKeyMap(!inp.keymap_open));
+        }
+        if ui.button("Control settings…").on_hover_text("Mouse, stick, gyro and button settings of this game").clicked() {
+            self.act(ui, MenuAction::OpenControlSettings);
+        }
+        // Always clickable: if it can't start, it says why over the picture.
+        let label = if inp.response.is_some() { "Measure stick response again" } else { "Measure stick response" };
+        if ui.button(label).on_hover_text(MEASURE_TIP).clicked() {
+            self.act(ui, MenuAction::MeasureStick);
+        }
+        ui.separator();
+        if !st.kbm.supported {
+            ui.label(egui::RichText::new("Keyboard and mouse need the updated service: ./install.sh --service").weak().small());
+            return;
+        }
+        if ui
+            .add(egui::Button::selectable(inp.kbm, "Use keyboard and mouse"))
+            .on_hover_text("Send this PC's keyboard and mouse as the controller (alongside the controller itself)")
+            .clicked()
+        {
+            self.act(ui, MenuAction::SetGame("kbm", (!inp.kbm).to_string()));
+        }
+        let status = if !inp.kbm {
+            format!("{} keyboard(s), {} mouse/mice found", st.kbm.keyboards, st.kbm.mice)
+        } else if st.kbm.captured {
+            format!("Captured · mouse is the {} · Right Ctrl releases", if st.kbm.mouse == "gyro" { "gyro" } else { "right stick" })
+        } else if st.kbm.released {
+            "Released to the desktop · Right Ctrl takes them back".to_string()
+        } else {
+            "Captured while sending to a connected console".to_string()
+        };
+        ui.label(egui::RichText::new(status).weak().small());
+        if st.kbm.captured && ui.button("Release to the desktop").clicked() {
+            self.act(ui, MenuAction::KbmRelease(true));
+        }
+        if st.kbm.released && ui.button("Capture again").clicked() {
+            self.act(ui, MenuAction::KbmRelease(false));
+        }
     }
 
-    /// Note under settings that are stored per input profile.
+    /// Note under settings that are stored per source profile.
     fn per_profile(&self, ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new(format!("Saved for input profile \"{}\"", self.info.profile)).weak().small());
+        ui.label(egui::RichText::new(format!("Saved for source profile \"{}\"", self.info.profile)).weak().small());
     }
 
     /// Scaling and HDR: how the picture is drawn.
@@ -2332,6 +2324,22 @@ impl Menus<'_> {
             ui.label(egui::RichText::new(n).weak().small());
         }
         ui.separator();
+        ui.label(egui::RichText::new("Timing").weak());
+        if ui
+            .add(egui::Button::selectable(!self.info.av_sync, "Prioritize low latency"))
+            .on_hover_text("Show each frame the moment it arrives. Audio trails the picture by the audio path's delay.")
+            .clicked()
+        {
+            self.act(ui, MenuAction::SetAvSync(false));
+        }
+        if ui
+            .add(egui::Button::selectable(self.info.av_sync, "Force A/V sync"))
+            .on_hover_text("Hold each frame so it reaches the screen together with its audio. Adds the audio path's delay to the picture.")
+            .clicked()
+        {
+            self.act(ui, MenuAction::SetAvSync(true));
+        }
+        ui.separator();
         self.per_profile(ui);
     }
 
@@ -2374,6 +2382,19 @@ impl Menus<'_> {
                 }
             }
         });
+        ui.menu_button(format!("Audio buffer: {}", match self.info.audio_quantum { 256 => "Standard", 64 => "Lowest", _ => "Low" }), |ui| {
+            ui.set_min_width(260.0);
+            for (q, label, tip) in [
+                (256, "Standard  (5.3 ms)", "Most robust against crackles."),
+                (128, "Low  (2.7 ms)", "About 13 ms less audio delay than Standard. Default."),
+                (64, "Lowest  (1.3 ms, may crackle)", "Another ~7 ms less, but expect occasional crackles."),
+            ] {
+                if ui.add(egui::Button::selectable(self.info.audio_quantum == q, label)).on_hover_text(tip).clicked() {
+                    self.act(ui, MenuAction::SetAudioQuantum(q));
+                }
+            }
+        });
+        self.per_profile(ui);
         if let Some(n) = &self.info.audio_note {
             ui.separator();
             ui.label(egui::RichText::new(n).weak().small());
@@ -2384,9 +2405,9 @@ impl Menus<'_> {
         ui.set_min_width(240.0);
         let info = self.info;
         let d = &info.devices;
-        typing_submenu(ui, format!("Input profile: {}", info.profile), |ui| {
+        typing_submenu(ui, format!("Source profile: {}", info.profile), |ui| {
             ui.set_min_width(280.0);
-            ui.label(egui::RichText::new("Follow the profile: Picture scaling, HDR output, latency mode, audio buffer").weak().small());
+            ui.label(egui::RichText::new("Follow the profile: scaling, HDR output, timing, audio buffer").weak().small());
             for p in &info.profiles {
                 if ui.add(egui::Button::selectable(*p == info.profile, p)).clicked() && *p != info.profile {
                     self.act(ui, MenuAction::SelectProfile(p.clone()));
@@ -2507,43 +2528,7 @@ impl Menus<'_> {
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(280.0);
         let info = self.info;
-        ui.label(egui::RichText::new("Latency").weak());
-        if ui
-            .add(egui::Button::selectable(!self.info.av_sync, "Prioritize low latency"))
-            .on_hover_text("Show each frame the moment it arrives. Audio trails the picture by the audio path's delay.")
-            .clicked()
-        {
-            self.act(ui, MenuAction::SetAvSync(false));
-        }
-        if ui
-            .add(egui::Button::selectable(self.info.av_sync, "Force A/V sync"))
-            .on_hover_text("Hold each frame so it reaches the screen together with its audio. Adds the audio path's delay to the picture.")
-            .clicked()
-        {
-            self.act(ui, MenuAction::SetAvSync(true));
-        }
-        ui.menu_button(format!("Audio buffer: {}", match info.audio_quantum { 256 => "Standard", 64 => "Lowest", _ => "Low" }), |ui| {
-            ui.set_min_width(260.0);
-            for (q, label, tip) in [
-                (256, "Standard  (5.3 ms)", "Most robust against crackles."),
-                (128, "Low  (2.7 ms)", "About 13 ms less audio delay than Standard. Default."),
-                (64, "Lowest  (1.3 ms, may crackle)", "Another ~7 ms less, but expect occasional crackles."),
-            ] {
-                if ui.add(egui::Button::selectable(self.info.audio_quantum == q, label)).on_hover_text(tip).clicked() {
-                    self.act(ui, MenuAction::SetAudioQuantum(q));
-                }
-            }
-        });
-        self.per_profile(ui);
-        ui.separator();
-        ui.label(egui::RichText::new("Interface").weak());
-        if ui
-            .add(egui::Button::selectable(info.menu_bar_setting, "Menu bar      Alt"))
-            .on_hover_text("Show the menus as a bar at the top of the window (windowed mode)")
-            .clicked()
-        {
-            self.act(ui, MenuAction::ToggleMenuBar);
-        }
+        ui.label(egui::RichText::new("Overlays").weak());
         ui.menu_button(format!("Performance overlay: {}", info.perf_level.label()), |ui| {
             ui.set_min_width(220.0);
             for l in OverlayLevel::ALL {
@@ -2564,6 +2549,15 @@ impl Menus<'_> {
             ui.separator();
             ui.label(egui::RichText::new("Shown while the Switch 2 controller bridge runs").weak().small());
         });
+        ui.separator();
+        ui.label(egui::RichText::new("Window").weak());
+        if ui
+            .add(egui::Button::selectable(info.menu_bar_setting, "Menu bar      Alt"))
+            .on_hover_text("Show the menus as a bar at the top of the window (windowed mode)")
+            .clicked()
+        {
+            self.act(ui, MenuAction::ToggleMenuBar);
+        }
         let launch_label = match info.launch_mode {
             LaunchMode::Remember => "Remember last",
             LaunchMode::Fullscreen => "Fullscreen",
@@ -2698,7 +2692,7 @@ const CURATED_RETRO: &[(&str, &str)] = &[
 mod tests {
     use super::*;
 
-    /// Runs frames of "Input > Game" with scripted events.
+    /// Runs frames of "Controls" with scripted events.
     struct Rig {
         ctx: egui::Context,
         info: MenuInfo,
@@ -2731,7 +2725,7 @@ mod tests {
                 ui.menu_button("Root", |ui| {
                     Menus { info, monitors: &[], current: None, actions: &mut *actions }.game_menu(ui);
                     if let Some(st) = &info.input.stats {
-                        Menus { info, monitors: &[], current: None, actions: &mut *actions }.kbm_menu(ui, st);
+                        Menus { info, monitors: &[], current: None, actions: &mut *actions }.kbm_items(ui, st);
                     }
                 });
             });
@@ -2787,17 +2781,12 @@ mod tests {
         assert!(r.shown("Measuring the stick response").is_some());
         assert!(r.texts.iter().any(|t| t.0.contains("40")), "{:?}", r.texts);
         r.click("Root");
-        r.click("Keyboard & mouse");
         r.click("Measure stick response");
         assert!(matches!(r.actions[..], [MenuAction::MeasureStick]), "{:?}", r.actions.len());
-        // Measured: the manual dead zone and curve give way to the result.
         r.info.banner = None;
         r.info.input.response = crate::response::Response::decode("0.2:0.05 0.9:1");
         r.click("Root");
-        r.click("Keyboard & mouse");
         assert!(r.shown("Measure stick response").is_none());
-        assert!(!r.texts.iter().any(|t| t.0.starts_with("Game deadzone")));
-        assert!(r.shown("Game response: measured (dead zone 20%, full at 90%)").is_some(), "{:?}", r.texts);
         r.actions.clear();
         // Also while not connected (the app then says what's missing).
         r.info.input.stats.as_mut().unwrap().connected = false;
@@ -2924,7 +2913,7 @@ mod tests {
             assert!((side.rect.center().y - h / 2.0).abs() < 2.0, "{:?}", side.rect);
             assert!(!side.sub_open);
             let mut pos = side.rect.center();
-            for label in ["Input", "Console", "Connect / wake now"] {
+            for label in ["Controls", "Console", "Connect / wake now"] {
                 let to = texts.iter().find(|t| t.0.starts_with(label)).unwrap_or_else(|| panic!("{label} not in {texts:?}")).1.center();
                 if label == "Console" {
                     assert!(side.sub_open && to.x > side.rect.right(), "submenu to the right: {to:?} {:?}", side.rect);
@@ -2987,7 +2976,14 @@ mod tests {
         let mut ks = KeymapState { tab: if scene == "settings" { KeymapTab::Settings } else { KeymapTab::Keys }, ..Default::default() };
         info.input.games = vec!["Default".into(), "Zelda".into()];
         info.input.control_lists = std::sync::Arc::new(crate::controls::load(None));
-        info.input.controls = "botw".into();
+        info.input.controls = if scene == "custom" { "none".into() } else { "metroid-prime-4".into() };
+        if scene == "add" {
+            ks.show_add_game();
+        }
+        if scene == "custom" {
+            info.input.names = crate::controls::Names::from([("A", "Open door".to_string())]);
+            ks.edit = Some(("Zelda".into(), "B", "Jump".into()));
+        }
         info.input.bindings = crate::keymap::defaults();
         info.input.mouse_mode = "hybrid".into();
         info.input.aim_button = "ZR".into();
@@ -3216,38 +3212,68 @@ mod tests {
         assert!(o.acts.is_empty() && !o.ks.hovered);
     }
 
-    const HINT: &str = "New game (e.g. Zelda)";
+    const HINT: &str = "Search, or type any game's name";
 
-    #[test]
-    fn game_name_can_be_typed_and_added() {
-        let mut r = Rig::new();
-        r.open_game_menu();
-        r.click(HINT);
-        assert!(r.shown("Add").is_some(), "the menu stays open after clicking the box");
-        assert!(r.ctx.egui_wants_keyboard_input(), "the box has focus, so app shortcuts stay quiet");
-        r.frame(vec![egui::Event::Text("Quake".into())]);
-        r.frame(vec![]);
-        assert!(r.shown("Quake").is_some());
-        r.click("Add");
-        assert_eq!(r.actions, vec![MenuAction::AddGame("Quake".into())]);
-        assert!(r.shown("Add").is_none(), "adding closes the menu");
+    fn adding() -> Over {
+        let mut o = Over::new();
+        o.inp.control_lists = std::sync::Arc::new(crate::controls::load(None));
+        o.ks.show_add_game();
+        (0..3).for_each(|_| o.frame(vec![]));
+        assert!(o.ctx.egui_wants_keyboard_input(), "the box has the keyboard, so app shortcuts stay quiet");
+        o
     }
 
     #[test]
-    fn enter_adds_the_game() {
-        let mut r = Rig::new();
-        r.open_game_menu();
-        r.click(HINT);
-        r.frame(vec![egui::Event::Text("Zelda".into())]);
-        r.frame(vec![egui::Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Default::default(),
-        }]);
-        r.frame(vec![]);
-        assert_eq!(r.actions, vec![MenuAction::AddGame("Zelda".into())]);
+    fn a_listed_game_is_found_and_added() {
+        let mut o = adding();
+        o.at(HINT);
+        o.frame(vec![egui::Event::Text("pokemon".into())]);
+        o.frame(vec![]);
+        assert!(!o.texts.iter().any(|t| t.0 == "Splatoon 3"));
+        let p = o.at("Pokémon Legends: Z-A").center();
+        o.click(p);
+        assert_eq!(o.acts, vec![MenuAction::AddListedGame("pokemon-legends-za".into())]);
+        assert!(o.ks.adding.is_none());
+    }
+
+    #[test]
+    fn any_other_game_is_added_by_name() {
+        for enter in [false, true] {
+            let mut o = adding();
+            o.frame(vec![egui::Event::Text("Quake".into())]);
+            o.frame(vec![]);
+            if enter {
+                o.frame(vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+            } else {
+                let p = o.at("Add \"Quake\" as a custom game").center();
+                o.click(p);
+            }
+            assert_eq!(o.acts, vec![MenuAction::AddGame("Quake".into())]);
+        }
+    }
+
+    #[test]
+    fn in_game_names_are_written_in_place() {
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let mut o = Over::new();
+        let p = o.at("Name it").center(); // the first row
+        o.click(p);
+        o.frame(vec![egui::Event::Text("Go up".into())]);
+        o.frame(vec![key(egui::Key::Enter)]);
+        o.frame(vec![]);
+        assert_eq!(o.acts, vec![MenuAction::SetGame("names", "MoveUp=Go up".into())]);
+        // Esc leaves it as it was; Tab goes on to the next row.
+        o.acts.clear();
+        o.click(p);
+        o.frame(vec![egui::Event::Text("Nope".into())]);
+        o.frame(vec![key(egui::Key::Escape)]);
+        o.frame(vec![]);
+        assert!(o.acts.is_empty() && o.ks.edit.is_none());
+        o.click(p);
+        o.frame(vec![egui::Event::Text("Up".into())]);
+        o.frame(vec![key(egui::Key::Tab)]);
+        assert_eq!(o.acts, vec![MenuAction::SetGame("names", "MoveUp=Up".into())]);
+        assert_eq!(o.ks.edit.as_ref().map(|e| e.1), Some("MoveLeft"));
     }
 
     #[test]
@@ -3256,7 +3282,7 @@ mod tests {
         r.open_game_menu();
         r.click("Mario");
         assert_eq!(r.actions, vec![MenuAction::SelectGame("Mario".into())]);
-        assert!(r.shown("Add").is_none());
+        assert!(r.shown("Add a game…").is_none());
     }
 
     /// Draws the Key map window's contents with scripted clicks.

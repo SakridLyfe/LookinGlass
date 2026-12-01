@@ -32,21 +32,11 @@ LookinGlass (user)  ──unix socket──>  lookinglass-pad (system service)
 - LookinGlass works exactly as now when the service isn't installed; the
   Input menu then shows how to install it.
 
-## Input menu
+## Controls menu
 
-```
-Input ▸
-  Send to console                      ✓      (hotkey, e.g. Ctrl+I)
-  Switch 2 · Player 1 · 5 ms · 93/s           (status line)
-  ──────────
-  Controllers…                                opens the Controllers panel
-  Console ▸  Connect / Wake · Pair new console… · Forget console
-  Motion ▸   Gyro on · Invert pitch · Invert yaw · Sensitivity ▸ · Recenter
-  Buttons ▸  Layout: Positional (Nintendo) / By label (A = A) · Swap A/B
-  Keyboard & mouse ▸                          (phase 3)
-  ──────────
-  Saved for input profile "X"                 (gyro + buttons follow the profile)
-```
+Everyday items only: Send to console, Game, Key map (K), Control settings…
+(the key map's Settings tab: mouse, stick, gyro, buttons per game), Measure
+stick response, Use keyboard and mouse, Controllers…, Console.
 
 ## Controllers panel (order)
 
@@ -94,8 +84,8 @@ Modelled on Steam's controller order and DSX:
 ## Phase 3 design (agreed 2026-11-30)
 
 **Game profiles.** Controller settings belong to the game, not the capture
-source, so they live in *game profiles* (Input ▸ Game), separate from
-LookinGlass's input profiles: mouse mode and sensitivities, gyro on/invert/
+source, so they live in *game profiles* (Controls ▸ Game), separate from
+LookinGlass's source profiles: mouse mode and sensitivities, gyro on/invert/
 sensitivity, button layout, and later key bindings. The Switch never tells a
 controller which game is running, so switching is manual; recognising a game
 from the picture (e.g. its title screen) is a possible later addition.
@@ -178,7 +168,7 @@ off while grabbed.
 
 ## Measuring the stick response
 
-Input > Keyboard & mouse > Measure stick response. The service holds the right
+Controls > Measure stick response. The service holds the right
 stick (`stick` command, at most 2 s at a time, only while LookinGlass is
 focused); LookinGlass tracks the picture on the captured frames (block
 matching, block shifts converted to turning angle, median). Tilts up to 40% are

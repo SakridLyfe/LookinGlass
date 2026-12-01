@@ -1,0 +1,30 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the StrategyWiki, Zelda Wiki and Game8 control lists (2026-12-01). Buttons without a confirmed use are left out.
+title = Zelda: Echoes of Wisdom
+match = echoes of wisdom, eow
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+Walk = Walk
+A = Action
+B = Jump
+X = Bind
+Y = Echo
+R = Spin
+ZL = Target (hold)
+ZR = Learn or erase an echo
+Up = Swordfighter form
+Right = Choose echo (hold)
+Plus = Menu
+# The default keys, except:
+keys = default
+key Left click = Y
+key Right click = X
+key F = R
+key Left Shift = ZL
+key Q = ZR
+key V = LS
+key Tab = Plus
+key M = Minus

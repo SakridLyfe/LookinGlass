@@ -1,0 +1,38 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against Pikipedia and Nintendo's guide (2026-12-01). Buttons without a confirmed use are left out.
+title = Pikmin 4
+match = pikmin 4
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+Walk = Walk
+A = Throw, pluck, punch
+B = Whistle, cancel
+X = Charge, rush (hold), jump on Oatchi
+Y = Ride or get off, actions (hold)
+L = Previous Pikmin type
+R = Next Pikmin type
+ZL = Look ahead
+ZR = Target lock
+RS = Reset camera height
+Up = Shortcut
+Right = Shortcut
+Down = Shortcut
+Left = Shortcut
+LS = Shortcut
+Plus = Tablet, map
+Minus = Pause, options
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = B
+key Space = X
+key E = Y
+key F = R
+key Left Shift = ZL
+key Middle click = ZR
+key Left Ctrl = LS
+key Tab = Plus
+key Esc = Minus

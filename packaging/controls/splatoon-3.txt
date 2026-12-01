@@ -1,0 +1,29 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the Game8 and Samurai Gamers control lists; Special from general knowledge (2026-12-01). Buttons without a confirmed use are left out.
+title = Splatoon 3
+match = splatoon
+mouse = gyro
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+Walk = Walk
+B = Jump
+X = Map, menu
+Y = Reset camera
+R = Sub weapon (hold to aim)
+ZL = Squid form (hold)
+ZR = Main weapon
+RS = Special weapon
+Up = "This way!"
+Down = "Booyah!"
+# The default keys, except:
+keys = default
+key Left Shift = ZL
+key Right click = R
+key F = RS
+key Q = Y
+key Tab = X
+key C = LS
+key X = L
+key M = Minus

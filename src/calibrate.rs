@@ -1,5 +1,5 @@
-//! Measuring a game's stick response from the picture (Input > Keyboard &
-//! mouse > Measure stick response): hold the right stick at a series of
+//! Measuring a game's stick response from the picture (Controls >
+//! Measure stick response): hold the right stick at a series of
 //! deflections, track how fast the picture moves at each, and fit a
 //! `Response`. Short vertical and diagonal pushes then tell the vertical speed
 //! and whether the game treats the stick's axes separately. Only ratios to

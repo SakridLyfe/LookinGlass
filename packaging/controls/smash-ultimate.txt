@@ -1,0 +1,33 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the SmashWiki control list (2026-12-01). Buttons without a confirmed use are left out.
+title = Super Smash Bros. Ultimate
+match = smash
+mouse = stick
+MoveUp = Up, jump
+MoveLeft = Move left
+MoveDown = Crouch, drop
+MoveRight = Move right
+Walk = Walk
+A = Standard attack
+B = Special
+X = Jump
+Y = Jump
+L = Grab
+R = Grab
+ZL = Shield
+ZR = Shield
+Up = Taunt
+Right = Taunt
+Down = Taunt
+Left = Taunt
+Plus = Pause
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = B
+key Space = X
+key F = Y
+key Left Shift = ZL
+key G = ZR
+key R = R
+key V = LS

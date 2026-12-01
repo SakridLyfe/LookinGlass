@@ -1,0 +1,35 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the StrategyWiki and Game8 control lists (2026-12-01). Buttons without a confirmed use are left out.
+title = Pokémon Legends: Z-A
+match = legends z-a, legends: z-a, legends za, pokemon z-a, pokémon z-a
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+Walk = Walk
+A = Interact, move while focusing
+B = Dash, move while focusing
+X = Menu, move while focusing
+Y = Roll, move while focusing
+L = Camera behind you
+ZL = Focus on target (hold)
+ZR = Throw Poké Ball
+LS = Crouch
+RS = Mega Evolve
+Up = Send out Pokémon
+Down = Recall Pokémon
+Left = Previous Pokémon
+Right = Next Pokémon
+Plus = Map
+Minus = Photo mode
+# The default keys, except:
+keys = default
+key Space = Y
+key Left Shift = B
+key Tab = X
+key C = LS
+key Left Ctrl = LS
+key V = RS
+key M = Plus
+key P = Minus

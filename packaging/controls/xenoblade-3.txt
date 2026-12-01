@@ -1,0 +1,29 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the Shacknews control list: field / battle (2026-12-01). Buttons without a confirmed use are left out.
+title = Xenoblade Chronicles 3
+match = xenoblade 3, xenoblade chronicles 3
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+Walk = Walk
+A = Draw weapon, confirm / Talent Art
+B = Jump, cancel / Class Art 3
+X = Menu / Class Art 1
+Y = Current objective / Class Art 2
+L = Target left
+R = Target right
+ZL = Shift controls (hold)
+ZR = Art fusion (battle)
+LS = Auto-run
+RS = Expand mini-map / quick move
+Up = Lure / Master Art 1
+Right = Master Art 2
+Down = Cancel target / Master Art 3
+Left = Interlink (battle)
+Plus = Chain Attack (battle)
+Minus = Auto-battle (battle)
+# The default keys, except:
+keys = default
+key Left Ctrl = LS

@@ -1,4 +1,4 @@
-//! Pop-out windows (Input ▸ Controllers…, Keyboard & mouse ▸ Key map…): separate
+//! Pop-out windows (Controls ▸ Controllers…, Controls ▸ Key map): separate
 //! native windows (so they can sit beside the game or on another display),
 //! each with its own egui and surface on LookinGlass's GPU device.
 

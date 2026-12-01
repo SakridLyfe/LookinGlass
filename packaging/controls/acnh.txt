@@ -1,0 +1,33 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the Outsider Gaming control list (2026-12-01). Buttons without a confirmed use are left out.
+title = Animal Crossing: New Horizons
+match = animal crossing, acnh
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+Walk = Walk
+A = Interact, talk, use tool
+B = Run (hold), skip text
+X = Inventory
+Y = Pick up
+ZL = NookPhone
+ZR = Reactions
+Up = Tool ring
+Right = Next tool
+Down = Put tool away, design mode
+Left = Previous tool
+Minus = Save and quit
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = B
+key Left Shift = B
+key F = Y
+key Tab = X
+key Q = ZL
+key G = ZR
+key Left Ctrl = LS
+key Esc = Minus
+key O = Plus

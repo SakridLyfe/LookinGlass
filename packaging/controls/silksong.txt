@@ -1,0 +1,29 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the Game8 control list (2026-12-01). Buttons without a confirmed use are left out.
+title = Hollow Knight: Silksong
+match = silksong
+mouse = stick
+MoveUp = Look up
+MoveLeft = Move left
+MoveDown = Look down
+MoveRight = Move right
+Walk = Walk
+A = Bind (heal)
+B = Jump
+X = Needolin
+Y = Attack
+L = Quick map
+R = Skill, tool
+ZL = Harpoon
+ZR = Sprint
+Plus = Pause
+Minus = Inventory
+# The default keys, except:
+keys = default
+key Left click = Y
+key Left Shift = ZR
+key F = R
+key Q = X
+key M = L
+key V = LS
+key I = Minus

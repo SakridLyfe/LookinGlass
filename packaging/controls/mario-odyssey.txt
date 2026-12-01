@@ -1,0 +1,33 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the Super Mario Wiki and StrategyWiki control lists (2026-12-01). Buttons without a confirmed use are left out.
+title = Super Mario Odyssey
+match = odyssey
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+Walk = Walk
+A = Jump, talk
+B = Jump
+X = Throw Cappy
+Y = Throw Cappy, hold to run or carry
+L = Camera behind Mario
+R = Camera behind Mario
+ZL = Crouch, ground pound in the air
+ZR = Crouch, ground pound in the air
+RS = First-person view
+Up = Map
+Down = Snapshot mode
+Right = amiibo (hold)
+Plus = Pause
+Minus = Map
+# The default keys, except:
+keys = default
+key Left click = Y
+key Right click = ZL
+key Left Shift = ZL
+key Left Ctrl = ZR
+key F = X
+key V = LS
+key M = Minus

@@ -70,16 +70,17 @@ bar at the bottom). The same groups are available as a
 bar** or by tapping **Alt**. It's remembered between launches, and hidden in
 fullscreen. Groups are arranged by what you're adjusting: everyday controls
 first, set-once preferences under Settings. Items marked † are saved per
-input profile (each menu says which profile).
+source profile (each menu says which profile).
 
 | group | contents |
 |---|---|
 | *(left menu, top)* / **Window** (menu bar) | **Fullscreen ▸** (click: this display · hover: pick a display) · **Windowed ▸** (click: previous size · hover: 480p · SD … 2160p · 4K UHD content sizes) · **Center window** (C) |
-| **Picture** | *Scaling*†: Smooth · Sharp: FSR 1 (+ sharpness slider) · Pixel · **Shader preset ▸** · **HDR output**† |
-| **Sound** | **Mute** (M) · **Volume** slider · **Output device ▸** (system default · devices) |
-| **Source** | **Input profile ▸** (pick / add / remove per-device profiles) · **Video device ▸** · **Audio device ▸** (capture card's audio, automatic · other inputs · no audio) · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) |
+| **Picture** | *Scaling*†: Smooth · Sharp: FSR 1 (+ sharpness slider) · Pixel · **Shader preset ▸** · **HDR output**† · *Timing*†: **Prioritize low latency** / **Force A/V sync** |
+| **Sound** | **Mute** (M) · **Volume** slider · **Output device ▸** (system default · devices) · **Audio buffer ▸**† (Standard 5.3 ms · Low 2.7 ms · Lowest 1.3 ms) |
+| **Source** | **Source profile ▸** (pick / add / remove per-device profiles) · **Video device ▸** · **Audio device ▸** (capture card's audio, automatic · other inputs · no audio) · **Card format ▸** (BGR3 · full colour / YUYV · recordable) · **Restart capture** (R) |
+| **Controls** | **Send to console** (Ctrl+I) · **Game ▸** (pick / add / remove) · **Key map** (K) · **Control settings…** (this game's mouse, stick, gyro and button settings) · **Measure stick response** · **Use keyboard and mouse** · **Controllers…** · **Console ▸** (connect / wake, pair, forget) |
 | **Record** | start/stop recording (Alt+F9) · instant replay on/off · save replay (Alt+F10) · open recordings folder. The title shows a red timer while recording. |
-| **Settings** | *Latency*†: **Prioritize low latency** / **Force A/V sync** · **Audio buffer ▸** (Standard 5.3 ms · Low 2.7 ms · Lowest 1.3 ms) · *Interface*: **Menu bar** (Alt) · **Performance overlay ▸** and **Controller overlay ▸** (Off · Compact · Text only · Graphs only · Full; P steps the performance one) · **On launch ▸** (remember last · fullscreen on main display · windowed on main display) · **Print stats to log** (S) |
+| **Settings** | *Overlays*: **Performance overlay ▸** and **Controller overlay ▸** (Off · Compact · Text only · Graphs only · Full; P steps the performance one) · *Window*: **Menu bar** (Alt) · **On launch ▸** (remember last · fullscreen on main display · windowed on main display) · **Print stats to log** (S) |
 | *(left menu, bottom)* | **Quit** (Q) |
 
 - The menu bar takes its own rows above the picture, so content sizes stay
@@ -103,20 +104,21 @@ input profile (each menu says which profile).
 - **Controller to console (experimental).** `./install.sh --service`
   installs `lookinglass-pad`, a system service that sends the DualSense to a
   Switch 2 as a Pro Controller 2 over this PC's Bluetooth adapter (pairing,
-  wake on button press, gyro). Control it from the **Input** menu: Send to
-  console (Ctrl+I), Console ▸ (connect/wake, also Enter; pair, forget), Motion ▸ (gyro,
-  invert, sensitivity, recenter), Buttons ▸ (Nintendo or Xbox-style layout),
+  wake on button press, gyro). Control it from the **Controls** menu: Send to
+  console (Ctrl+I), Console ▸ (connect/wake, also Enter; pair, forget),
+  Control settings… (mouse, stick, gyro and button layout of this game)
   and **Controllers…**, a separate window with player slots, battery and
-  Identify. Keyboard and mouse
-  can play too (Right Ctrl releases them), with every key changeable in the
-  **key map**, shown over the picture (K; drag it by any bare part, set its
-  transparency, works in fullscreen; a plain reference while you play) or in
-  its own window, with a Settings tab for the game profile. It shows what each button does in the game, from a
-  control list: Breath of the Wild and Tears of the Kingdom are built in (with
-  suggested keys), your own go in `~/.config/lookinglass/controls/*.txt` (same
-  format as [packaging/controls](packaging/controls)), and names can be typed
-  in the window. All of these settings follow the game profile
-  (Input > Game). Plan and notes: [INPUT.md](INPUT.md).
+  Identify. Keyboard and mouse can play too (Right Ctrl releases them), with
+  every key changeable in the **key map**, shown over the picture (K; drag it
+  by any bare part, set its transparency, works in fullscreen; a plain
+  reference while you play) or in its own window. It shows what each button
+  does in the game. **Add a game…** (in its game box) offers games with a
+  built-in control list, names and suggested keys included, and takes any
+  other name as a custom game. Click a name in the key map to write your own.
+  Lists of your own go in `~/.config/lookinglass/controls/*.txt` (same format
+  as [packaging/controls](packaging/controls), where the built-in ones are).
+  All of these settings follow the game profile
+  (Controls > Game). Plan and notes: [INPUT.md](INPUT.md).
 - **Performance overlay** (P). A top-left panel covering the last ~5 s.
   Settings ▸ Performance overlay picks how much it shows, like Steam's
   overlay levels: *Compact* (one line: fps, video latency, A/V offset),
@@ -339,7 +341,7 @@ window closes.
     latency, underruns and trims.
 - **Options:** `--no-audio` turns it off; `--audio-input NAME` picks another
   input (it matches the card by name by default).
-- **Audio buffer** (Audio menu, remembered; `--audio-quantum` overrides).
+- **Audio buffer** (Sound menu, remembered; `--audio-quantum` overrides).
   This sets the PipeWire cycle LookinGlass asks for, which sets its own
   buffer and the output side's buffering:
 
@@ -394,7 +396,7 @@ window closes.
 
 ## Scaling
 
-**Picture ▸ Scaling** (per input profile):
+**Picture ▸ Scaling** (per source profile):
 
 | mode | what | when |
 |---|---|---|
@@ -440,10 +442,10 @@ and are cached.
   video feed doesn't have. A possible later addition is AI video upscaling
   (NVIDIA RTX Video SDK on Windows, Maxine on Linux).
 
-## Input profiles
+## Source profiles
 
 Several devices behind an HDMI switch can each have their own settings:
-**Source ▸ Input profile**. Pick one, or type a name (e.g. "PS5") and press
+**Source ▸ Source profile**. Pick one, or type a name (e.g. "PS5") and press
 Add.
 - **Per profile:** scaling and sharpness, HDR output, A/V mode, audio
   buffer.

@@ -1,0 +1,40 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the Pocket Tactics and Game8 control lists (2026-12-01). Buttons without a confirmed use are left out.
+title = Mario Kart World
+match = mario kart
+mouse = stick
+MoveUp = Stick up
+MoveLeft = Steer left
+MoveDown = Stick down
+MoveRight = Steer right
+Walk = Steer gently
+A = Accelerate, confirm
+B = Brake, reverse, back
+X = Rear view
+Y = World map
+L = Use item
+ZL = Use item
+R = Drift, hold for charged jump
+ZR = Drift, hold for charged jump
+Down = Rewind
+Plus = Pause
+Minus = Photo mode
+# The default keys, except:
+keys = default
+key W = A
+key S = B
+key Up = MoveUp
+key Down = MoveDown
+key Space = R
+key Left click = R
+key Mouse forward = ZR
+key Left Shift = L
+key Right click = L
+key Mouse back = ZL
+key Q = ZL
+key F = Y
+key Tab = Y
+key V = LS
+key Z = Down
+key P = Minus
+key Backspace = B

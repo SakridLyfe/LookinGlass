@@ -7,6 +7,8 @@
 //!   match = breath of the wild, botw      game-profile names it fits
 //!   X = Jump                              action = what it does in this game
 //!   aim = ZR                              button held to aim (optional)
+//!   mouse = stick                         stick, gyro or hybrid (optional)
+//!   keys = default                        start from the default keys (optional)
 //!   key Space = X                         suggested key (optional)
 
 use crate::keymap;
@@ -22,12 +24,25 @@ pub struct List {
     pub names: Names,
     pub keys: keymap::Map,
     pub aim: Option<String>,
+    pub mouse: Option<String>,
 }
 
-fn built_in() -> [(&'static str, &'static str); 2] {
+fn built_in() -> [(&'static str, &'static str); 14] {
     [
+        ("acnh", include_str!("../packaging/controls/acnh.txt")),
         ("botw", include_str!("../packaging/controls/botw.txt")),
+        ("dk-bananza", include_str!("../packaging/controls/dk-bananza.txt")),
+        ("echoes-of-wisdom", include_str!("../packaging/controls/echoes-of-wisdom.txt")),
+        ("mario-kart-world", include_str!("../packaging/controls/mario-kart-world.txt")),
+        ("mario-odyssey", include_str!("../packaging/controls/mario-odyssey.txt")),
+        ("metroid-prime-4", include_str!("../packaging/controls/metroid-prime-4.txt")),
+        ("pikmin-4", include_str!("../packaging/controls/pikmin-4.txt")),
+        ("pokemon-legends-za", include_str!("../packaging/controls/pokemon-legends-za.txt")),
+        ("silksong", include_str!("../packaging/controls/silksong.txt")),
+        ("smash-ultimate", include_str!("../packaging/controls/smash-ultimate.txt")),
+        ("splatoon-3", include_str!("../packaging/controls/splatoon-3.txt")),
         ("totk", include_str!("../packaging/controls/totk.txt")),
+        ("xenoblade-3", include_str!("../packaging/controls/xenoblade-3.txt")),
     ]
 }
 
@@ -55,6 +70,10 @@ pub fn parse(id: &str, text: &str) -> (List, Vec<String>) {
             l.matches = v.split(',').map(|m| m.trim().to_lowercase()).filter(|m| !m.is_empty()).collect();
         } else if k == "aim" && ["ZL", "ZR", "L", "R"].contains(&v) {
             l.aim = Some(v.into());
+        } else if k == "mouse" && ["stick", "gyro", "hybrid"].contains(&v) {
+            l.mouse = Some(v.into());
+        } else if k == "keys" && v == "default" {
+            l.keys = keymap::defaults();
         } else if let Some(a) = keymap::action_id(k) {
             l.names.insert(a, v.into());
         } else {
@@ -81,6 +100,15 @@ pub fn load(dir: Option<&std::path::Path>) -> Vec<List> {
     let mut v: Vec<List> = all.into_values().collect();
     v.sort_by(|a, b| a.title.cmp(&b.title));
     v
+}
+
+impl List {
+    /// For the "Add a game" box: part of the title or of a match name.
+    pub fn found_by(&self, text: &str) -> bool {
+        let plain = |s: &str| s.to_lowercase().replace('é', "e");
+        let t = plain(text.trim());
+        plain(&self.title).contains(&t) || self.matches.iter().any(|m| plain(m).contains(&t))
+    }
 }
 
 /// The list that fits a game-profile name.
@@ -112,11 +140,10 @@ mod tests {
         for (id, text) in built_in() {
             let (l, bad) = parse(id, text);
             assert!(bad.is_empty(), "{id}: {bad:?}");
-            assert!(l.aim.is_some() && !l.matches.is_empty());
-            // Every button has a name and a key (C, GL and GR aren't used).
+            assert!((l.aim.is_some() || l.mouse.is_some()) && !l.matches.is_empty(), "{id}");
+            // Every button has a key (C, GL and GR aren't used).
             for (a, _) in keymap::ACTIONS.iter().filter(|a| !["C", "GL", "GR"].contains(&a.0)) {
                 assert!(l.keys.values().any(|x| x == a), "{id}: no key for {a}");
-                assert!(l.names.contains_key(a) || ["Home", "Capture", "ToggleMouse"].contains(a), "{id}: no name for {a}");
             }
         }
     }
@@ -126,6 +153,8 @@ mod tests {
         let l = load(None);
         assert_eq!(for_game(&l, "Zelda BotW").map(|l| l.id.as_str()), Some("botw"));
         assert_eq!(for_game(&l, "Tears of the Kingdom").map(|l| l.id.as_str()), Some("totk"));
+        assert_eq!(for_game(&l, "Pokemon Legends Z-A").map(|l| l.id.as_str()), Some("pokemon-legends-za"));
+        assert!(l.iter().find(|l| l.id == "pokemon-legends-za").unwrap().found_by("pokemon"));
         assert!(for_game(&l, "Default").is_none() && for_game(&l, "Zelda").is_none());
     }
 

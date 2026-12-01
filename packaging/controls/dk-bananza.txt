@@ -1,0 +1,31 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the NintendoSoup control list (2026-12-01). Buttons without a confirmed use are left out.
+title = Donkey Kong Bananza
+match = bananza
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+Walk = Walk
+A = Jump
+B = Punch down
+X = Punch up
+Y = Punch
+L = Whistle (hold)
+R = Hand slap
+ZL = Roll, turf surf
+ZR = Grab, throw
+Plus = Pause
+Minus = Map
+# The default keys, except:
+keys = default
+key Left click = Y
+key Right click = ZR
+key Space = A
+key Left Shift = ZL
+key E = X
+key Left Ctrl = B
+key F = R
+key V = LS
+key M = Minus

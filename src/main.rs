@@ -80,7 +80,7 @@ struct Args {
     record_audio: Option<String>,
     no_audio: bool,
     audio_input: Option<String>,
-    /// From the command line (overrides Settings ▸ Audio buffer).
+    /// From the command line (overrides Sound ▸ Audio buffer).
     audio_quantum: Option<u32>,
 }
 
@@ -215,7 +215,7 @@ struct App {
     panels: Vec<panel::PanelWindow>,
     /// Game control lists (Key map window).
     control_lists: Arc<Vec<controls::List>>,
-    /// Stick measurement running (Input > Keyboard & mouse).
+    /// Stick measurement running (Controls).
     measuring: Option<Measuring>,
     /// Its result, shown over the picture until a time (ns).
     measure_note: Option<(String, u64)>,
@@ -505,7 +505,7 @@ impl App {
         }
     }
 
-    /// Game profile in use (Input ▸ Game).
+    /// Game profile in use (Controls ▸ Game).
     fn game(&self) -> String {
         self.settings.get::<String>("game").filter(|g| !g.is_empty() && self.games().contains(g)).unwrap_or_else(|| "Default".into())
     }
@@ -519,7 +519,7 @@ impl App {
     }
 
     /// A game-profile setting: this game's, else Default's, else the value an
-    /// older version stored per input profile.
+    /// older version stored per source profile.
     fn gget<T: std::str::FromStr>(&self, key: &str) -> Option<T> {
         let g = self.game();
         self.settings
@@ -540,7 +540,7 @@ impl App {
         let why = if self.measuring.is_some() {
             Some("Already measuring")
         } else if !st.connected {
-            Some("Connect to the console first (Input > Send to console)")
+            Some("Connect to the console first (Controls > Send to console)")
         } else if !st.kbm.calibrate {
             Some("Needs the updated bridge service: run ./install.sh --service")
         } else if self.last_format.is_none() {
@@ -948,13 +948,13 @@ impl App {
         }
     }
 
-    /// Audio frames per cycle: command line, else Settings ▸ Audio buffer,
+    /// Audio frames per cycle: command line, else Sound ▸ Audio buffer,
     /// else 128 (2.7 ms; 0 underruns in 2×60 s, 1 in 90 s here).
     fn audio_quantum(&self) -> u32 {
         self.args.audio_quantum.or_else(|| self.pget("audio_quantum")).unwrap_or(128)
     }
 
-    /// Active input profile ("Default" uses the plain setting keys).
+    /// Active source profile ("Default" uses the plain setting keys).
     fn profile(&self) -> String {
         self.settings.get::<String>("profile").filter(|p| !p.is_empty()).unwrap_or_else(|| "Default".into())
     }
@@ -985,12 +985,12 @@ impl App {
         self.settings.save();
     }
 
-    /// Switch input profile and apply everything it changes.
+    /// Switch source profile and apply everything it changes.
     fn set_profile(&mut self, name: &str) {
         let before_q = self.audio_quantum();
         self.settings.set("profile", name);
         self.settings.save();
-        log::info!("input profile: {name}");
+        log::info!("source profile: {name}");
         self.apply_driver_hdr();
         self.sync_hdr_output();
         if self.audio_quantum() != before_q {
@@ -1532,6 +1532,24 @@ impl App {
                 }
                 self.settings.save();
             }
+            AddListedGame(id) => {
+                let Some(l) = self.control_lists.iter().find(|l| l.id == id).cloned() else { return };
+                let name = l.title.replace(": ", " ");
+                let new = !self.games().contains(&name);
+                self.apply(el, AddGame(name));
+                if new {
+                    self.gset("controls", &l.id);
+                    if !l.keys.is_empty() {
+                        self.gset("bindings", keymap::encode(&l.keys));
+                    }
+                    if let Some(a) = &l.aim {
+                        self.gset("aim_button", a);
+                    }
+                    if let Some(m) = &l.mouse {
+                        self.gset("mouse_mode", m);
+                    }
+                }
+            }
             RemoveGame => {
                 let cur = self.game();
                 if cur != "Default" {
@@ -1548,6 +1566,14 @@ impl App {
                 self.control_lists = Arc::new(controls::load(settings::controls_dir().as_deref()));
                 self.settings.set("keymap_open", v);
                 self.settings_dirty_ns = Some(now_ns());
+            }
+            page @ (OpenControlSettings | OpenAddGame) => {
+                self.apply(el, ShowKeyMap(true));
+                if let Some(o) = &mut self.overlay {
+                    // Opening clears what it last showed, so before asking for a page.
+                    o.set_keymap_open(true);
+                    if matches!(page, OpenAddGame) { o.keymap().show_add_game() } else { o.keymap().show_settings() }
+                }
             }
             PopOutKeyMap => {
                 self.control_lists = Arc::new(controls::load(settings::controls_dir().as_deref()));
@@ -2493,7 +2519,7 @@ fn summary_path() -> Option<std::path::PathBuf> {
 /// Service commands that wake or connect the console (none if it's connected).
 fn wake_commands(st: &controller::ControllerStats) -> Result<&'static [&'static str], &'static str> {
     if !st.bonded {
-        Err("Pair the Switch 2 first (Input > Console > Pair new console)")
+        Err("Pair the Switch 2 first (Controls > Console > Pair new console)")
     } else if st.state == "connected" || st.state == "connecting" {
         Ok(&[])
     } else if st.enabled {

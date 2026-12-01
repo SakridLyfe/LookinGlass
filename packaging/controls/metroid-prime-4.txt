@@ -1,0 +1,32 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Dual Stick controls, checked against the Game8 control list (2026-12-01). Buttons without a confirmed use are left out.
+title = Metroid Prime 4: Beyond
+match = metroid prime 4, prime 4
+mouse = hybrid
+aim = ZL
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+Walk = Walk
+A = Shoot, charge, interact
+B = Jump
+X = Switch visor
+Y = Morph Ball
+L = Jump
+R = Subweapon
+ZL = Lock on
+ZR = Beam
+Right = Missile launcher
+Plus = Vi-O-La
+Minus = Menu
+# The default keys, except:
+keys = default
+key F = R
+key Middle click = R
+key Q = X
+key C = Y
+key Left Ctrl = Y
+key V = Plus
+key Esc = Minus
+key Z = RS
