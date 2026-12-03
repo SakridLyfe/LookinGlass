@@ -1,0 +1,27 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Game8, games.gg (search summaries) (2026-12-01). Buttons without a confirmed use are left out.
+title = Star Fox
+match = star fox, starfox
+mouse = stick
+MoveUp = Steer up
+MoveLeft = Steer left
+MoveDown = Steer down
+MoveRight = Steer right
+B = Brake
+X = Boost
+Y = Bomb (again: detonate)
+L = Bank left (twice: roll)
+R = Bank right (twice: roll)
+Up = Somersault
+Down = U-turn
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = Y
+key Left Shift = X
+key Space = B
+key Q = L
+key E = R
+key V = LS
+key F = ZL
+key G = ZR

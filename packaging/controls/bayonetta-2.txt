@@ -1,0 +1,26 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: gameranx, Giant Bomb (search summaries; Wii U layout) (2026-12-01). Buttons without a confirmed use are left out.
+title = Bayonetta 2
+match = bayonetta 2
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Kick (hold: shoot)
+B = Jump
+X = Punch (hold: shoot)
+L = Umbran Climax
+R = Change weapon
+ZL = Lock on
+ZR = Dodge, Witch Time
+# The default keys, except:
+keys = default
+key Left click = X
+key Right click = A
+key Left Shift = ZR
+key Q = ZL
+key E = Y
+key R = R
+key F = L
+key V = LS

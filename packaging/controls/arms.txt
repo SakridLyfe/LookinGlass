@@ -1,0 +1,26 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Nintendo Wire, ARMS Institute (search summaries); grab is A and B together (2026-12-01). Buttons without a confirmed use are left out.
+title = ARMS
+match = arms
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Right punch
+B = Left punch
+X = Jump
+Y = Dash
+R = Rush
+LS = Guard
+# The default keys, except:
+keys = default
+key Left click = B
+key Right click = A
+key Space = X
+key Left Shift = Y
+key E = R
+key F = LS
+key R = ZL
+key G = ZR
+key V = LS

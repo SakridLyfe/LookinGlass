@@ -1,0 +1,30 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Game8 (search summary) and Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Paper Mario: The Thousand-Year Door
+match = thousand-year door, thousand year door, ttyd
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Jump, talk
+B = Hammer
+X = Partner ability
+Y = Paper ability
+L = Partner ring
+ZL = Partner hint
+ZR = Paper ability
+Up = Gear menu
+Right = Next item
+Left = Previous item
+# The default keys, except:
+keys = default
+key Space = A
+key Left click = B
+key Right click = X
+key E = A
+key Left Shift = Y
+key F = ZR
+key V = LS
+key R = R
+key G = ZL

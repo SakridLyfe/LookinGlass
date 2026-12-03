@@ -7,7 +7,7 @@
 
 use crate::capture::{Frame, PixelFormat};
 use crate::response::{Response, STILL};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 // ------------------------------------------------------------ picture motion
 
@@ -266,7 +266,12 @@ pub struct Tracker {
     /// Image, its quarter, position and time.
     reference: Option<(Gray, Gray, P, f64)>,
     pos: P,
+    /// Speed over the last tenth of a second or so (a game running at 30
+    /// frames/s repeats every frame, so frame to frame it reads 0 half the
+    /// time).
     vel: P,
+    /// Recent tracked positions, for `vel`.
+    hist: VecDeque<(f64, P)>,
     last_t: f64,
     mask: Mask,
 }
@@ -302,9 +307,13 @@ impl Tracker {
                     vote(rg, &g, &mut self.mask);
                 }
                 let pos = (base.0 + dx as f64, base.1 + dy as f64);
-                if dt > 0.0 {
-                    self.vel = ((pos.0 - self.pos.0) / dt, (pos.1 - self.pos.1) / dt);
+                while self.hist.front().is_some_and(|h| t - h.0 > 0.3) {
+                    self.hist.pop_front();
                 }
+                if let Some((ht, hp)) = self.hist.iter().rev().find(|h| t - h.0 >= 0.06) {
+                    self.vel = ((pos.0 - hp.0) / (t - ht), (pos.1 - hp.1) / (t - ht));
+                }
+                self.hist.push_back((t, pos));
                 self.pos = pos;
                 if moved > 10.0 || t - rt > 0.3 {
                     self.reference = Some((g, q, pos, t));
@@ -313,7 +322,11 @@ impl Tracker {
             }
             None => {
                 self.pos = (self.pos.0 + self.vel.0 * dt, self.pos.1 + self.vel.1 * dt);
-                self.reference = Some((g, q, self.pos, t));
+                // Keep a recent reference: the next frame may match it from
+                // the carried-on position.
+                if t - rt > 0.3 {
+                    self.reference = Some((g, q, self.pos, t));
+                }
                 (self.pos, false)
             }
         }
@@ -359,6 +372,17 @@ fn speed(run: &[Sample]) -> Option<P> {
     Some((pick(nx / den, med(&|s| s.pos.0)), pick(ny / den, med(&|s| s.pos.1))))
 }
 
+/// The part of a vertical swing before the camera stopped at the end of its
+/// range.
+fn until_stopped(mut run: Vec<Sample>) -> Vec<Sample> {
+    let (Some(first), Some(end)) = (run.first().map(|s| s.pos.1), run.last().map(|s| s.pos.1)) else { return run };
+    let near = (0.03 * (end - first).abs()).max(1.0);
+    // Up to the first sample that arrived where it ended.
+    let keep = run.iter().rposition(|s| (s.pos.1 - end).abs() > near).map_or(0, |i| i + 2);
+    run.truncate(keep);
+    run
+}
+
 // --------------------------------------------------------------------- sweep
 
 /// Holds (slow tilts): time for the press to reach the game and the picture to
@@ -374,6 +398,11 @@ const REFINE: usize = 4;
 const SWING: [(f64, f32); 5] = [(0.2, 1.0), (0.4, -1.0), (0.4, 1.0), (0.2, -1.0), (0.35, 0.0)];
 /// Tilts from here up are measured by swings.
 const FAST: f32 = 0.42;
+/// Vertical and diagonal swings: full tilt to one end of the camera's
+/// vertical range first (most games limit it, some to a narrow band), then a
+/// stroke away from it and one back, each measured until the camera stops.
+const TO_END: f64 = 0.5;
+const STROKE: f64 = 0.45;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
@@ -410,6 +439,11 @@ pub struct Sweep {
     results: Vec<(f32, f64, f64, f64)>,
     refined: usize,
     retried: bool,
+    /// Which end of the vertical range the vertical swings start from (stick
+    /// y); swapped when one can't be measured (e.g. it faces the sky).
+    end: f32,
+    /// A third full tilt was measured, as the first two differed.
+    extra_full: bool,
     lost: usize,
     /// (stick, velocity size) of vertical and diagonal swings.
     push_results: Vec<((f32, f32), P)>,
@@ -440,6 +474,8 @@ impl Default for Sweep {
             results: Vec::new(),
             refined: 0,
             retried: false,
+            end: 1.0,
+            extra_full: false,
             lost: 0,
             push_results: Vec::new(),
             stick: (0.0, 0.0),
@@ -464,7 +500,11 @@ impl Sweep {
         let swing = |x: f32, y: f32| SWING.iter().map(|(t, k)| (*t, (x * k, y * k))).collect();
         match self.cur {
             Job::WarmUp => swing(1.0, 0.0),
-            Job::Swing(x, y) => swing(x, y),
+            Job::Swing(x, 0.0) => swing(x, 0.0),
+            Job::Swing(x, y) => {
+                let a = -self.end;
+                vec![(TO_END, (0.0, self.end)), (STROKE, (x * a, y * a)), (STROKE, (-x * a, -y * a)), (0.25, (0.0, 0.0))]
+            }
             Job::Hold(s) => vec![(SETTLE + MEASURE, (s, 0.0)), (SETTLE + MEASURE, (-s, 0.0))],
         }
     }
@@ -541,9 +581,13 @@ impl Sweep {
         let (a, b) = match self.cur {
             Job::WarmUp => return self.next(),
             Job::Hold(_) => (speed(&self.between(st[0] + SETTLE, st[1])), speed(&self.between(st[1] + SETTLE, st[2]))),
-            Job::Swing(..) => {
-                let (b, a) = (1, 2);
-                let w = |i: usize| speed(&self.between(st[i] + lag + 0.05, st[i + 1] + lag - 0.03));
+            Job::Swing(_, y) => {
+                // Stage one way, stage the other way. Turning sideways has no end.
+                let (a, b) = if y == 0.0 { (2, 1) } else { (1, 2) };
+                let w = |i: usize| {
+                    let run = self.between(st[i] + lag + 0.05, st[i + 1] + lag - 0.03);
+                    speed(&if y == 0.0 { run } else { until_stopped(run) })
+                };
                 (w(a), w(b))
             }
         };
@@ -562,6 +606,11 @@ impl Sweep {
                 if slipped && s > 0.0 {
                     return self.again_or_skip();
                 }
+                // Well slower than a smaller tilt: measure it once more.
+                if s > 0.0 && !self.retried && self.results.iter().any(|r| r.0 > 0.0 && r.0 < s && v.0.abs() < 0.9 * r.1) {
+                    self.retried = true;
+                    return self.begin(self.cur);
+                }
                 self.results.push((s, v.0.abs(), a.0, b.0));
             }
             Job::Swing(x, y) => {
@@ -578,6 +627,11 @@ impl Sweep {
     /// The current tilt couldn't be measured: once more, else leave it out.
     fn again_or_skip(&mut self) -> Step {
         self.lost += 1;
+        if let Job::Swing(_, y) = self.cur {
+            if y != 0.0 {
+                self.end = -self.end;
+            }
+        }
         if !self.retried {
             self.retried = true;
             return self.begin(self.cur);
@@ -593,6 +647,13 @@ impl Sweep {
         self.done += 1;
         if let Some(j) = self.todo.pop() {
             return self.begin(j);
+        }
+        // The two full tilts differ: a third decides which one counts.
+        let fulls: Vec<f64> = self.results.iter().filter(|r| r.0 == 1.0).map(|r| r.1).collect();
+        if !self.extra_full && fulls.len() == 2 && (fulls[0] - fulls[1]).abs() > 0.08 * fulls[0].max(fulls[1]) {
+            self.extra_full = true;
+            self.total += 1;
+            return self.begin(Job::Swing(1.0, 0.0));
         }
         // Bisect between the largest still and the smallest moving deflection.
         let (still, moves) = self.edge(self.moving());
@@ -616,9 +677,22 @@ impl Sweep {
         (still, moves)
     }
 
+    /// The results that count: of three full tilts, the one furthest from the
+    /// other two is left out.
+    fn counted(&self) -> Vec<(f32, f64, f64, f64)> {
+        let mut fulls: Vec<(usize, f64)> = self.results.iter().enumerate().filter(|r| r.1.0 == 1.0).map(|(i, r)| (i, r.1)).collect();
+        fulls.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let out = match fulls[..] {
+            [lo, mid, hi, ..] => Some(if mid.1 - lo.1 > hi.1 - mid.1 { lo.0 } else { hi.0 }),
+            _ => None,
+        };
+        self.results.iter().enumerate().filter(|(i, _)| Some(*i) != out).map(|(_, r)| *r).collect()
+    }
+
     fn fit(&self) -> Result<Response, String> {
-        let fulls: Vec<f64> = self.results.iter().filter(|r| r.0 == 1.0).map(|r| r.1).collect();
-        if fulls.len() < 2 || self.results.len() < 14 {
+        let results = self.counted();
+        let fulls: Vec<f64> = results.iter().filter(|r| r.0 == 1.0).map(|r| r.1).collect();
+        if fulls.len() < 2 || results.len() < 14 {
             return Err("Lost the picture too often to measure it. Try a more detailed view with nothing moving".into());
         }
         let (a, b) = (fulls[0], *fulls.last().unwrap());
@@ -634,7 +708,7 @@ impl Sweep {
         }
         // A larger tilt well slower than a smaller one: the picture misled us.
         let mut top = 0.0f64;
-        let mut m: Vec<(f32, f64)> = self.results.iter().map(|r| (r.0, if r.1 > thr { r.1 } else { 0.0 })).collect();
+        let mut m: Vec<(f32, f64)> = results.iter().map(|r| (r.0, if r.1 > thr { r.1 } else { 0.0 })).collect();
         m.sort_by(|a, b| a.0.total_cmp(&b.0));
         for (s, v) in &m {
             if *v < 0.88 * top {
@@ -655,8 +729,9 @@ impl Sweep {
     /// None if they weren't clear.
     fn shape(&self, r: &Response) -> Option<(f32, f32, bool)> {
         // Full speed: what the fit called 1.
-        let full = self.results.iter().filter(|p| p.0 >= r.full_at()).map(|p| p.1 as f32).sum::<f32>()
-            / self.results.iter().filter(|p| p.0 >= r.full_at()).count().max(1) as f32;
+        let results = self.counted();
+        let full = results.iter().filter(|p| p.0 >= r.full_at()).map(|p| p.1 as f32).sum::<f32>()
+            / results.iter().filter(|p| p.0 >= r.full_at()).count().max(1) as f32;
         // Sideways speed of a diagonal: where between "each axis alone" (0)
         // and "distance from the centre" (1) is it?
         let mut d: Vec<f32> = (self.push_results.iter())
@@ -827,6 +902,7 @@ mod tests {
                 }
                 tr.reference = None;
                 tr.vel = (0.0, 0.0);
+                tr.hist.clear();
                 let mut out = Vec::new();
                 for i in 0..45u32 {
                     let t = i as f64 / 60.0;
@@ -852,6 +928,32 @@ mod tests {
         }
     }
 
+    /// A game at 30 frames/s (every frame shown twice) where some frames
+    /// can't be matched (here: blank): the position is carried on at the speed
+    /// so far, which repeated frames mustn't make 0.
+    #[test]
+    fn tracks_a_30_fps_game_through_unmatched_frames() {
+        let w = World::new();
+        let run = |dps: f64| {
+            let mut tr = Tracker::default();
+            let mut out = Vec::new();
+            let mut lost = 0;
+            for i in 0..80u32 {
+                let t = i as f64 / 60.0;
+                let shown = i / 2;
+                let g = if shown % 5 == 4 { Gray { w: W, h: H, px: vec![128.0; W * H] } } else { w.view(20.0 + dps * (shown * 2) as f64 / 60.0, 0.0, shown, 77.0) };
+                let (pos, ok) = tr.push(g, t);
+                lost += !ok as u32;
+                out.push(Sample { t, stick: (0.0, 0.0), pos, ok: true });
+            }
+            (speed(&out[10..]).map_or(f64::NAN, |v| v.0), lost)
+        };
+        let (slow, _) = run(5.0);
+        let (fast, lost) = run(40.0);
+        eprintln!("slow {slow:.1} fast {fast:.1} ratio {:.3}, lost {lost}", fast / slow);
+        assert!((fast / slow / 8.0 - 1.0).abs() < 0.05, "{slow} {fast}");
+    }
+
     #[derive(Clone, Copy)]
     struct Game {
         axial: bool,
@@ -860,13 +962,17 @@ mod tests {
         full: f64,
         fps: u32,
         lag: f64,
+        /// Vertical range (degrees) and where the camera starts in it.
+        pitch: (f64, f64, f64),
     }
+
+    const WIDE: (f64, f64, f64) = (-35.0, 35.0, 0.0);
 
     /// Play a whole measurement against a pretend game.
     fn play(resp: impl Fn(f32) -> f64, gm: Game) -> Result<Response, String> {
         let w = World::new();
         let mut s = Sweep::default();
-        let (mut yaw, mut pitch, mut shown) = (30.0f64, 0.0f64, (30.0f64, 0.0f64));
+        let (mut yaw, mut pitch, mut shown) = (30.0f64, gm.pitch.2, (30.0f64, gm.pitch.2));
         let mut sent: Vec<(f64, (f32, f32))> = vec![(0.0, (0.0, 0.0))];
         for i in 0..60 * 150u32 {
             let t = i as f64 / 60.0;
@@ -880,7 +986,7 @@ mod tests {
             };
             yaw += vx / 60.0;
             let vy = (vy.abs() / gm.full).powf(gm.yp) * gm.full * gm.y * vy.signum();
-            pitch = (pitch + vy / 60.0).clamp(-35.0, 35.0);
+            pitch = (pitch + vy / 60.0).clamp(gm.pitch.0, gm.pitch.1);
             if i % (60 / gm.fps) == 0 {
                 shown = (yaw, pitch);
             }
@@ -917,7 +1023,7 @@ mod tests {
 
     #[test]
     fn measures_a_game_with_separate_axes() {
-        let r = play(zelda, Game { axial: true, y: 0.7, yp: 1.0, full: 115.0, fps: 60, lag: 0.12 }).unwrap();
+        let r = play(zelda, Game { axial: true, y: 0.7, yp: 1.0, full: 115.0, fps: 60, lag: 0.12, pitch: WIDE }).unwrap();
         check(&r, zelda, 115.0, 0.04);
         assert!(r.axial && (r.y - 0.7).abs() < 0.08 && (r.yp - 1.0).abs() < 0.12, "{} {} {}", r.axial, r.y, r.yp);
         assert!(r.slowest() < 0.01, "{:?}", r.points());
@@ -925,23 +1031,32 @@ mod tests {
 
     #[test]
     fn measures_a_round_game_at_30_fps() {
-        let r = play(zelda, Game { axial: false, y: 0.77, yp: 2.1, full: 115.0, fps: 30, lag: 0.15 }).unwrap();
+        let r = play(zelda, Game { axial: false, y: 0.77, yp: 2.1, full: 115.0, fps: 30, lag: 0.15, pitch: WIDE }).unwrap();
         check(&r, zelda, 115.0, 0.08);
         assert!(!r.axial && (r.y - 0.77).abs() < 0.1 && (r.yp - 2.1).abs() < 0.25, "{} {} {}", r.axial, r.y, r.yp);
+    }
+
+    /// Like Pokémon Sword: 30 frames/s, a narrow vertical range with the
+    /// camera starting at one end of it, fast vertical turning.
+    #[test]
+    fn measures_a_narrow_vertical_range() {
+        let r = play(zelda, Game { axial: false, y: 1.6, yp: 1.3, full: 115.0, fps: 30, lag: 0.12, pitch: (-6.0, 9.0, 9.0) }).unwrap();
+        check(&r, zelda, 115.0, 0.08);
+        assert!(!r.axial && (r.y - 1.6).abs() < 0.2 && (r.yp - 1.3).abs() < 0.25, "{} {} {}", r.axial, r.y, r.yp);
     }
 
     #[test]
     fn measures_a_step_at_the_dead_zone() {
         // Jumps to 8% speed at the edge of a 12.3% dead zone.
         let game = |s: f32| if s < 0.123 { 0.0 } else { (0.08 + 0.92 * ((s - 0.123) / 0.877) as f64) * 120.0 };
-        let r = play(game, Game { axial: true, y: 0.6, yp: 1.0, full: 120.0, fps: 60, lag: 0.1 }).unwrap();
+        let r = play(game, Game { axial: true, y: 0.6, yp: 1.0, full: 120.0, fps: 60, lag: 0.1, pitch: WIDE }).unwrap();
         assert!((r.deadzone() - 0.123).abs() < 0.006, "{}", r.deadzone());
         assert!((r.points()[0].1 - 0.08).abs() < 0.02, "{:?}", r.points()[0]);
     }
 
     #[test]
     fn a_still_camera_is_reported() {
-        let e = play(|_| 0.0, Game { axial: true, y: 1.0, yp: 1.0, full: 1.0, fps: 60, lag: 0.1 }).unwrap_err();
+        let e = play(|_| 0.0, Game { axial: true, y: 1.0, yp: 1.0, full: 1.0, fps: 60, lag: 0.1, pitch: WIDE }).unwrap_err();
         assert!(e.contains("didn't turn"), "{e}");
     }
 

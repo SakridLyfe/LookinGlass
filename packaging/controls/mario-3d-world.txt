@@ -1,0 +1,29 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (3D World part) (2026-12-01). Buttons without a confirmed use are left out.
+title = Super Mario 3D World + Bowser's Fury
+match = 3d world, bowser's fury
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Jump
+B = Jump, swim
+X = Dash (hold)
+Y = Dash (hold), throw, power-up
+L = Reset camera
+R = Touch cursor
+ZL = Crouch, ground pound
+ZR = Crouch, ground pound
+Up = Use stored item
+Down = Snapshot mode
+Left = amiibo (hold)
+Plus = Menu
+Minus = Map
+# The default keys, except:
+keys = default
+key Left Shift = Y
+key Left click = Y
+key Right click = ZR
+key Left Ctrl = ZL
+key V = LS

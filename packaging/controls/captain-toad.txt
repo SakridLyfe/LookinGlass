@@ -1,0 +1,18 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Captain Toad: Treasure Tracker
+match = captain toad
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+B = Run (hold)
+X = Zoom
+Y = Headlamp
+ZR = Interact (pointer)
+# The default keys, except:
+keys = default
+key Left Shift = B
+key V = LS
+key R = X

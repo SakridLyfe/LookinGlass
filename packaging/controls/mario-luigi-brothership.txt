@@ -1,0 +1,30 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Mario & Luigi: Brothership
+match = brothership
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Mario: jump, select
+B = Luigi: jump, cancel
+X = Mario: hammer
+Y = Luigi: hammer
+L = Luigi Logic
+R = Side quests
+ZR = Return Pipe
+Plus = Menu
+Minus = Ocean Map
+# The default keys, except:
+keys = default
+key Space = A
+key Left click = X
+key Right click = Y
+key E = A
+key Left Shift = B
+key F = Y
+key R = R
+key G = ZR
+key V = LS
+key Z = ZL

@@ -1,0 +1,24 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Game8, HyperX, Screen Rant (search summaries) (2026-12-01). Buttons without a confirmed use are left out.
+title = New Pokémon Snap
+match = pokemon snap
+mouse = stick
+MoveUp = Look up
+MoveLeft = Look left
+MoveDown = Look down
+MoveRight = Look right
+A = Take photo
+B = Fluffruit
+X = Scan
+Y = Illumina Orb
+L = Zoom
+R = Melody
+ZL = Zoom
+ZR = Turbo
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = ZL
+key Space = B
+key Left Shift = ZR
+key V = LS

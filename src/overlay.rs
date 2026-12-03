@@ -1617,12 +1617,15 @@ fn add_game_ui(ui: &mut egui::Ui, inp: &InputInfo, ks: &mut KeymapState, actions
     let typed = text.trim().to_string();
     let found: Vec<_> = inp.control_lists.iter().filter(|l| l.found_by(&typed)).collect();
     ui.add_space(4.0);
-    for l in &found {
-        if ui.button(&l.title).on_hover_text("Adds it with its in-game names and suggested keys").clicked() {
-            actions.push(MenuAction::AddListedGame(l.id.clone()));
-            done = true;
+    // Scrolls by itself, so the custom entry and Cancel stay in view.
+    egui::ScrollArea::vertical().id_salt("add_game").max_height(360.0).auto_shrink([false, true]).show(ui, |ui| {
+        for l in &found {
+            if ui.button(&l.title).on_hover_text("Adds it with its in-game names and suggested keys").clicked() {
+                actions.push(MenuAction::AddListedGame(l.id.clone()));
+                done = true;
+            }
         }
-    }
+    });
     ui.add_space(4.0);
     if typed.is_empty() {
         ui.label(egui::RichText::new("Not in the list? Type its name to add it as a custom game.").weak().small());

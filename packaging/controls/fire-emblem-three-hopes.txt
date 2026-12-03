@@ -1,0 +1,27 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Samurai Gamers, Game8 and Prima (search summaries) (2026-12-01). Buttons without a confirmed use are left out.
+title = Fire Emblem Warriors: Three Hopes
+match = three hopes
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Warrior special
+B = Dodge
+X = Strong attack
+Y = Regular attack
+L = Quick menu 2
+R = Quick menu 1
+ZL = Guard
+ZR = Unique ability
+RS = Lock on
+# The default keys, except:
+keys = default
+key Left click = Y
+key Right click = X
+key Left Shift = ZL
+key E = ZR
+key R = A
+key F = R
+key V = LS

@@ -27,23 +27,84 @@ pub struct List {
     pub mouse: Option<String>,
 }
 
-fn built_in() -> [(&'static str, &'static str); 14] {
-    [
-        ("acnh", include_str!("../packaging/controls/acnh.txt")),
-        ("botw", include_str!("../packaging/controls/botw.txt")),
-        ("dk-bananza", include_str!("../packaging/controls/dk-bananza.txt")),
-        ("echoes-of-wisdom", include_str!("../packaging/controls/echoes-of-wisdom.txt")),
-        ("mario-kart-world", include_str!("../packaging/controls/mario-kart-world.txt")),
-        ("mario-odyssey", include_str!("../packaging/controls/mario-odyssey.txt")),
-        ("metroid-prime-4", include_str!("../packaging/controls/metroid-prime-4.txt")),
-        ("pikmin-4", include_str!("../packaging/controls/pikmin-4.txt")),
-        ("pokemon-legends-za", include_str!("../packaging/controls/pokemon-legends-za.txt")),
-        ("silksong", include_str!("../packaging/controls/silksong.txt")),
-        ("smash-ultimate", include_str!("../packaging/controls/smash-ultimate.txt")),
-        ("splatoon-3", include_str!("../packaging/controls/splatoon-3.txt")),
-        ("totk", include_str!("../packaging/controls/totk.txt")),
-        ("xenoblade-3", include_str!("../packaging/controls/xenoblade-3.txt")),
-    ]
+macro_rules! built_in {
+    ($($id:literal)*) => {
+        const BUILT_IN: &[(&str, &str)] = &[$(($id, include_str!(concat!("../packaging/controls/", $id, ".txt")))),*];
+    };
+}
+
+built_in! {
+    "acnh"
+    "age-of-calamity"
+    "age-of-imprisonment"
+    "arms"
+    "astral-chain"
+    "bayonetta-2"
+    "bayonetta-3"
+    "botw"
+    "captain-toad"
+    "dk-bananza"
+    "dkc-returns"
+    "dkc-tropical-freeze"
+    "echoes-of-wisdom"
+    "fire-emblem-three-hopes"
+    "fire-emblem-three-houses"
+    "kirby-air-riders"
+    "kirby-dream-land-deluxe"
+    "kirby-forgotten-land"
+    "kirby-star-allies"
+    "links-awakening"
+    "luigis-mansion-2"
+    "luigis-mansion-3"
+    "mario-3d-world"
+    "mario-64"
+    "mario-galaxy"
+    "mario-golf-super-rush"
+    "mario-kart-8"
+    "mario-kart-world"
+    "mario-luigi-brothership"
+    "mario-maker-2"
+    "mario-odyssey"
+    "mario-rabbids-sparks"
+    "mario-rpg"
+    "mario-strikers"
+    "mario-sunshine"
+    "mario-tennis-aces"
+    "mario-tennis-fever"
+    "mario-wonder"
+    "metroid-dread"
+    "metroid-prime-4"
+    "metroid-prime-remastered"
+    "monster-hunter-rise"
+    "nsmbu-deluxe"
+    "paper-mario-origami"
+    "paper-mario-ttyd"
+    "peach-showtime"
+    "pikmin-1"
+    "pikmin-2"
+    "pikmin-3"
+    "pikmin-4"
+    "pokemon-bdsp"
+    "pokemon-legends-arceus"
+    "pokemon-legends-za"
+    "pokemon-pokopia"
+    "pokemon-scarlet-violet"
+    "pokemon-snap"
+    "pokemon-sword-shield"
+    "silksong"
+    "skyward-sword"
+    "smash-ultimate"
+    "splatoon-2"
+    "splatoon-3"
+    "splatoon-raiders"
+    "star-fox-switch2"
+    "totk"
+    "xenoblade-2"
+    "xenoblade-3"
+    "xenoblade-de"
+    "xenoblade-x"
+    "yoshi-crafted-world"
+    "yoshi-mysterious-book"
 }
 
 /// A list, and the lines that made no sense.
@@ -85,7 +146,7 @@ pub fn parse(id: &str, text: &str) -> (List, Vec<String>) {
 
 /// Built-in lists plus the user's, by title.
 pub fn load(dir: Option<&std::path::Path>) -> Vec<List> {
-    let mut all: BTreeMap<String, List> = built_in().into_iter().map(|(id, t)| (id.into(), parse(id, t).0)).collect();
+    let mut all: BTreeMap<String, List> = BUILT_IN.iter().map(|(id, t)| (id.to_string(), parse(id, t).0)).collect();
     let files = dir.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
     for p in files.map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "txt")) {
         let (Some(id), Ok(text)) = (p.file_stem().map(|s| s.to_string_lossy().into_owned()), std::fs::read_to_string(&p)) else {
@@ -98,14 +159,20 @@ pub fn load(dir: Option<&std::path::Path>) -> Vec<List> {
         all.insert(id, l);
     }
     let mut v: Vec<List> = all.into_values().collect();
-    v.sort_by(|a, b| a.title.cmp(&b.title));
+    v.sort_by_key(|l| l.title.to_lowercase());
     v
+}
+
+/// For comparing game names: case, accents and punctuation don't matter.
+fn plain(s: &str) -> String {
+    let s = s.to_lowercase().replace('é', "e");
+    let s: String = s.chars().filter(|c| !"'’:.!™®".contains(*c)).collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl List {
     /// For the "Add a game" box: part of the title or of a match name.
     pub fn found_by(&self, text: &str) -> bool {
-        let plain = |s: &str| s.to_lowercase().replace('é', "e");
         let t = plain(text.trim());
         plain(&self.title).contains(&t) || self.matches.iter().any(|m| plain(m).contains(&t))
     }
@@ -113,8 +180,10 @@ impl List {
 
 /// The list that fits a game-profile name.
 pub fn for_game<'a>(lists: &'a [List], game: &str) -> Option<&'a List> {
-    let g = game.to_lowercase();
-    lists.iter().find(|l| l.matches.iter().any(|m| g.contains(m.as_str())))
+    let g = format!(" {} ", plain(game));
+    // Whole words, so "arms" doesn't fit "Farms". The longest name that fits wins.
+    let fit = |l: &List| l.matches.iter().map(|m| plain(m)).filter(|m| g.contains(&format!(" {m} "))).map(|m| m.len()).max();
+    lists.iter().filter_map(|l| Some((fit(l)?, l))).max_by_key(|x| x.0).map(|x| x.1)
 }
 
 /// Names typed in the Key map window, as stored per game ("X=Jump|Y=Attack").
@@ -137,7 +206,7 @@ mod tests {
 
     #[test]
     fn built_in_lists_are_complete() {
-        for (id, text) in built_in() {
+        for (id, text) in BUILT_IN {
             let (l, bad) = parse(id, text);
             assert!(bad.is_empty(), "{id}: {bad:?}");
             assert!((l.aim.is_some() || l.mouse.is_some()) && !l.matches.is_empty(), "{id}");
@@ -154,7 +223,16 @@ mod tests {
         assert_eq!(for_game(&l, "Zelda BotW").map(|l| l.id.as_str()), Some("botw"));
         assert_eq!(for_game(&l, "Tears of the Kingdom").map(|l| l.id.as_str()), Some("totk"));
         assert_eq!(for_game(&l, "Pokemon Legends Z-A").map(|l| l.id.as_str()), Some("pokemon-legends-za"));
+        for g in ["Pokémon Sword", "Pokemon Shield", "Pokémon Sword and Shield"] {
+            assert_eq!(for_game(&l, g).map(|l| l.id.as_str()), Some("pokemon-sword-shield"), "{g}");
+        }
         assert!(l.iter().find(|l| l.id == "pokemon-legends-za").unwrap().found_by("pokemon"));
+        for x in &l {
+            assert_eq!(for_game(&l, &x.title).map(|l| l.id.as_str()), Some(x.id.as_str()), "{}", x.title);
+        }
+        for g in ["Farms", "Pokemon", "Zelda"] {
+            assert!(for_game(&l, g).is_none(), "{g}");
+        }
         assert!(for_game(&l, "Default").is_none() && for_game(&l, "Zelda").is_none());
     }
 

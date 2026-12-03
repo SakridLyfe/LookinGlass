@@ -1,0 +1,27 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Mario Tennis Aces
+match = tennis aces
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Topspin
+B = Slice
+X = Lob (up), drop (down)
+Y = Flat
+L = Special Shot, cancel charge
+R = Zone Shot, Zone Speed
+ZL = Special Shot, cancel charge
+ZR = Zone Shot, Zone Speed
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = B
+key Space = ZR
+key E = Y
+key R = X
+key F = Y
+key Left Shift = ZL
+key V = LS

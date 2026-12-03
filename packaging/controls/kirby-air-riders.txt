@@ -1,0 +1,16 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: WiKirby (2026-12-01). Buttons without a confirmed use are left out.
+title = Kirby Air Riders
+match = air riders
+mouse = stick
+MoveUp = Dive (air)
+MoveLeft = Steer left
+MoveDown = Pull up (air)
+MoveRight = Steer right
+B = Brake, boost charge, inhale
+Y = Special, swap machine
+# The default keys, except:
+keys = default
+key Left click = Y
+key V = LS
+key Left Shift = ZR

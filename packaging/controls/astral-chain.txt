@@ -1,0 +1,28 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Ludo.guide (2026-12-01). Buttons without a confirmed use are left out.
+title = Astral Chain
+match = astral chain
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Interact, finishing blow
+B = Dodge
+X = Use item (hold: wheel)
+Y = Switch Legion (hold: wheel)
+L = Legion action
+R = Dismiss Legion
+ZL = Legion: summon, attack, recall
+ZR = Attack
+LS = Crouch, sprint
+RS = Reset camera
+Up = Next weapon
+Right = Photo mode
+Down = Previous weapon
+Left = Police notes
+Plus = IRIS
+Minus = Pause
+# The default keys, except:
+keys = default
+key V = LS

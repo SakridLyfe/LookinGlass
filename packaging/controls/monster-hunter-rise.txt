@@ -1,0 +1,33 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Fextralife, Samurai Gamers (2026-12-01). Buttons without a confirmed use are left out.
+title = Monster Hunter Rise
+match = monster hunter rise
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Heavy attack, interact
+B = Dodge, crouch
+X = Draw weapon, light attack
+Y = Item, sheathe
+L = Shortcuts (hold), item pouch
+R = Sprint (hold)
+ZL = Wirebug (hold)
+ZR = Weapon action, palamute jump
+Right = Scroll actions
+Left = Scroll actions
+Plus = Start menu
+Minus = Chat, map (hold)
+# The default keys, except:
+keys = default
+key Left click = X
+key Right click = A
+key Left Shift = R
+key Q = ZL
+key F = ZR
+key E = A
+key R = Y
+key Tab = L
+key V = LS
+key N = Minus

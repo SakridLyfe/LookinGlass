@@ -1,0 +1,30 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Pikipedia (2026-12-01). Buttons without a confirmed use are left out.
+title = Pikmin 1
+match = pikmin 1
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Throw, pluck, punch
+B = Whistle
+X = Dismiss
+L = Swarm (hold, with right stick)
+R = Swap Pikmin type
+ZL = Camera behind you
+ZR = Camera distance
+LS = Reset cursor
+RS = Lie down
+Plus = Monitor
+Minus = Pause
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = B
+key Z = ZL
+key G = ZR
+key Q = R
+key V = L
+key Space = A
+key Left Shift = LS

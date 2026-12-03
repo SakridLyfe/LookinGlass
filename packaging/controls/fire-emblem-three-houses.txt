@@ -1,0 +1,32 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Samurai Gamers, MagicGameWorld (2026-12-01). Buttons without a confirmed use are left out.
+title = Fire Emblem: Three Houses
+match = three houses
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Select, turn menu, fast forward
+B = Cancel, run (hold)
+X = Menu, unit details
+Y = Run (hold), next weapon
+L = Unit details (battle)
+R = Full map, unit info
+ZL = First person, inventory
+ZR = Danger area, map zoom
+RS = Reset camera
+Plus = Zoom in, skip cutscene
+Minus = Zoom out, conditions
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = B
+key Left Shift = Y
+key Space = A
+key Z = ZL
+key G = ZR
+key X = R
+key V = LS
+key Tab = X
+key R = Minus

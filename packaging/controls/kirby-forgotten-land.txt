@@ -1,0 +1,32 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: WiKirby (2026-12-01). Buttons without a confirmed use are left out.
+title = Kirby and the Forgotten Land
+match = forgotten land
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Jump, hover
+B = Inhale, attack
+X = Use stock item (hold)
+Y = Drop ability (hold)
+L = Guard, crouch, dodge
+R = Guard, crouch, dodge
+ZL = Guard, crouch, dodge
+ZR = Guard, crouch, dodge
+RS = Reset camera (hold: zoom)
+Up = Emote
+Right = Emote
+Down = Emote
+Left = Emote
+Plus = Pause
+Minus = Drop ability
+# The default keys, except:
+keys = default
+key Space = A
+key Left click = B
+key Right click = ZL
+key Left Shift = ZR
+key E = B
+key V = LS

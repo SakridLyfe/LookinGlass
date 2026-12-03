@@ -1,0 +1,33 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Outsider Gaming (2026-12-01). Buttons without a confirmed use are left out.
+title = Pokémon Legends: Arceus
+match = legends arceus
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Interact, confirm
+B = Crouch, dash (riding), back
+X = Switch items / Pokémon
+Y = Dodge, jump (riding)
+L = Previous item, agile style
+R = Next item, strong style
+ZL = Focus on target
+ZR = Aim and throw
+LS = Dash
+Up = Menu
+Right = Other ride Pokémon
+Down = Pokédex
+Left = Other ride Pokémon
+Plus = Ride Pokémon
+Minus = Arc Phone, map
+# The default keys, except:
+keys = default
+key Space = Y
+key Left Ctrl = B
+key R = X
+key F = Plus
+key V = LS
+key M = Minus
+key Z = Plus

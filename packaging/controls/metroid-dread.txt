@@ -1,0 +1,32 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Samurai Gamers, Shacknews (2026-12-01). Buttons without a confirmed use are left out.
+title = Metroid Dread
+match = metroid dread
+mouse = stick
+MoveUp = Up
+MoveLeft = Move left
+MoveDown = Down, crouch
+MoveRight = Move right
+A = Interact, Flash Shift (hold)
+B = Jump
+X = Melee counter
+Y = Shoot
+L = Free aim (hold)
+R = Missiles (hold)
+ZL = Slide, morph ball
+ZR = Grapple beam (hold)
+LS = Speed Booster (running)
+RS = Phantom Cloak
+Right = Pulse Radar
+Plus = Map
+Minus = Options
+# The default keys, except:
+keys = default
+key Left click = Y
+key Right click = L
+key Left Ctrl = ZL
+key Q = ZR
+key F = X
+key R = R
+key Left Shift = A
+key V = LS

@@ -1,0 +1,18 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki, Game8 (search summary) (2026-12-01). Buttons without a confirmed use are left out.
+title = Luigi's Mansion 2 HD
+match = luigi's mansion 2
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Strobulb (hold to charge)
+X = Reset camera (first person)
+# The default keys, except:
+keys = default
+key Space = A
+key F = Y
+key R = X
+key Left Shift = B
+key V = LS

@@ -1,0 +1,32 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Outsider Gaming (2026-12-01). Buttons without a confirmed use are left out.
+title = Hyrule Warriors: Age of Calamity
+match = age of calamity
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Special attack
+B = Dodge, run (hold), paraglider
+X = Strong attack, weak-point smash
+Y = Regular attack, interact
+L = Items, rods (hold)
+R = Runes (hold)
+ZL = Guard
+ZR = Unique action
+LS = Map view
+RS = Lock on
+Up = Change character
+Down = Change character
+Plus = Menu, orders
+Minus = System
+# The default keys, except:
+keys = default
+key Left click = Y
+key Right click = X
+key Left Shift = ZL
+key E = ZR
+key R = A
+key F = R
+key V = LS

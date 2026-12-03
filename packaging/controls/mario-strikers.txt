@@ -1,0 +1,27 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Mario Strikers: Battle League
+match = mario strikers
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Shoot (hold to charge)
+B = Pass
+X = Use item
+Y = Lob pass, tackle
+L = Switch character, free pass
+R = Dodge
+ZL = Switch character, free pass
+ZR = Dash
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = B
+key Left Shift = ZR
+key Space = R
+key E = Y
+key Q = ZL
+key R = X
+key V = LS

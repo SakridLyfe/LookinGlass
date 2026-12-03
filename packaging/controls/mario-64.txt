@@ -1,0 +1,26 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Super Mario 64 (3D All-Stars)
+match = mario 64
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Jump, swim
+B = Jump, swim
+X = Punch, kick
+Y = Punch, kick
+L = Camera mode
+R = Camera mode
+ZL = Crouch
+ZR = Crouch
+Plus = Pause
+Minus = Suspend menu
+# The default keys, except:
+keys = default
+key Left click = Y
+key Right click = ZR
+key Left Ctrl = ZL
+key Left Shift = ZL
+key V = LS

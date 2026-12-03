@@ -1,0 +1,28 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Gamer Guides (button controls) (2026-12-01). Buttons without a confirmed use are left out.
+title = Zelda: Skyward Sword HD
+match = skyward sword
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Interact, use pouch item
+B = Dash (hold), put away
+X = Harp
+L = Camera (hold, with right stick)
+R = Pouch item (hold to choose)
+ZL = Focus, lock on
+ZR = Gear (hold to choose)
+LS = Shield bash, roll
+Up = First person, dowse
+Right = Help
+Down = Fi
+Plus = Inventory
+Minus = Map
+# The default keys, except:
+keys = default
+key Left Shift = B
+key Space = LS
+key Left click = ZR
+key Right click = ZL

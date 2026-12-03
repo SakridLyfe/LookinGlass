@@ -1,0 +1,25 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Game8 (search summary); shoot from general knowledge (2026-12-01). Buttons without a confirmed use are left out.
+title = Splatoon Raiders
+match = splatoon raiders
+mouse = gyro
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Third gadget
+B = Jump
+X = Menu
+Y = Reset camera
+L = Gadget
+R = Gadget
+ZL = Squid form (hold)
+ZR = Shoot
+# The default keys, except:
+keys = default
+key Left Shift = ZL
+key Right click = R
+key Tab = X
+key R = Y
+key V = LS
+key N = Minus

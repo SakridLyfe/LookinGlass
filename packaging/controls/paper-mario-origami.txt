@@ -1,0 +1,31 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: MagicGameWorld (2026-12-01). Buttons without a confirmed use are left out.
+title = Paper Mario: The Origami King
+match = origami king
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Jump, confirm
+B = Hammer, flee
+X = Ask Olivia
+Y = Items, Toad cheers
+L = Notes, sea chart
+R = Notes, sea chart
+ZL = Toss confetti
+ZR = Toss confetti
+RS = Change view (battle)
+Up = Dig, dive
+Right = Dig, dive
+Down = Dig, dive
+Left = Dig, dive
+Plus = Menu
+Minus = Help
+# The default keys, except:
+keys = default
+key Space = A
+key Left click = B
+key Right click = ZR
+key R = X
+key Z = ZL

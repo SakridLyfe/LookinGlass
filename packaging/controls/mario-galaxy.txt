@@ -1,0 +1,25 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (3D All-Stars version) (2026-12-01). Buttons without a confirmed use are left out.
+title = Super Mario Galaxy 1 and 2
+match = mario galaxy
+mouse = gyro
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Jump, swim
+B = Jump, swim
+X = Spin
+Y = Spin
+L = Reset camera
+R = Reset pointer
+ZL = Crouch, ground pound
+ZR = Shoot a Star Bit
+Plus = Pause
+Minus = Suspend menu
+# The default keys, except:
+keys = default
+key Right click = Y
+key Left Ctrl = ZL
+key Left Shift = ZL
+key V = LS

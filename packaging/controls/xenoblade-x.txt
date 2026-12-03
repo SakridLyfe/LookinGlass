@@ -1,0 +1,26 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: StrategyWiki (search summary) (2026-12-01). Buttons without a confirmed use are left out.
+title = Xenoblade Chronicles X: Definitive Edition
+match = xenoblade chronicles x, xenoblade x
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Use art
+ZR = Jump
+LS = Sprint
+Right = Next art
+Left = Previous art
+Plus = Menu, battle menu
+# The default keys, except:
+keys = default
+key Left click = A
+key Space = ZR
+key 1 = Left
+key 2 = Right
+key 3 = Up
+key 4 = Down
+key F = B
+key V = Y
+key Z = ZL

@@ -1,0 +1,24 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki; run and jump from general knowledge (2026-12-01). Buttons without a confirmed use are left out.
+title = New Super Mario Bros. U Deluxe
+match = new super mario bros, nsmbu
+mouse = stick
+MoveUp = Up
+MoveLeft = Move left
+MoveDown = Down, crouch
+MoveRight = Move right
+A = Jump
+B = Jump
+X = Run (hold)
+Y = Run (hold), throw, power-up
+L = Spin
+R = Spin
+Minus = Menu (map)
+# The default keys, except:
+keys = default
+key Left Shift = Y
+key Left click = Y
+key Right click = R
+key Left Ctrl = ZL
+key V = LS
+key Z = ZR

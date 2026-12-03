@@ -1,0 +1,22 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Super Mario Maker 2
+match = mario maker
+mouse = stick
+MoveUp = Up
+MoveLeft = Move left
+MoveDown = Down, crouch
+MoveRight = Move right
+B = Jump
+Y = Dash (hold), throw, power-up
+L = Spin jump
+R = Spin jump
+ZL = Spin jump
+ZR = Spin jump
+Minus = Play / edit
+# The default keys, except:
+keys = default
+key Left Shift = Y
+key Left click = Y
+key V = LS
+key G = ZR

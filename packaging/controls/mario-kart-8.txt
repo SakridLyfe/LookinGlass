@@ -1,0 +1,29 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Mario Kart 8 Deluxe
+match = mario kart 8
+mouse = stick
+MoveUp = Throw item ahead
+MoveLeft = Steer left
+MoveDown = Throw item behind
+MoveRight = Steer right
+A = Accelerate
+B = Brake, reverse
+X = Look behind
+Y = Accelerate
+L = Use item, horn
+R = Drift, hop, trick
+ZL = Use item, horn
+ZR = Drift, hop, trick
+# The default keys, except:
+keys = default
+key Space = R
+key Left click = ZL
+key Right click = ZR
+key E = A
+key Left Shift = A
+key F = X
+key R = Y
+key G = B
+key C = RS
+key Z = LS

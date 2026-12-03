@@ -1,0 +1,29 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: WiKirby (2026-12-01). Buttons without a confirmed use are left out.
+title = Kirby Star Allies
+match = star allies
+mouse = stick
+MoveUp = Up
+MoveLeft = Move left
+MoveDown = Down, crouch
+MoveRight = Move right
+A = Jump, float
+B = Inhale, attack
+X = Throw Friend Heart
+Y = Drop ability (hold)
+L = Guard, dodge
+R = Guard, dodge
+ZL = Guard, dodge
+ZR = Guard, dodge
+Plus = Pause
+Minus = Drop ability
+# The default keys, except:
+keys = default
+key Space = A
+key Left click = B
+key Right click = ZL
+key Left Shift = ZR
+key E = X
+key R = RS
+key V = LS
+key F = Y

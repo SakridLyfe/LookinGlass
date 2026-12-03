@@ -1,0 +1,24 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Donkey Kong Country Returns HD
+match = country returns
+mouse = stick
+MoveUp = Up
+MoveLeft = Move left
+MoveDown = Down, crouch
+MoveRight = Move right
+A = Jump
+B = Jump
+X = Ground pound, blow
+Y = Ground pound, blow
+ZL = Roll, grab
+ZR = Roll, grab
+Plus = Pause
+Minus = Pause
+# The default keys, except:
+keys = default
+key Left Shift = ZR
+key Left click = ZR
+key Right click = Y
+key V = LS
+key Z = ZL

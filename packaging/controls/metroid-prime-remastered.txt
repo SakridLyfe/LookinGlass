@@ -1,0 +1,21 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: StrategyWiki (search summary); missile and morph ball from general knowledge (2026-12-01). Buttons without a confirmed use are left out.
+title = Metroid Prime Remastered
+match = prime remastered
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Fire, bomb
+B = Jump, dash, boost ball
+X = Morph ball
+L = Jump, dash, boost ball
+R = Missile
+ZL = Lock on, strafe
+ZR = Fire, bomb
+# The default keys, except:
+keys = default
+key Left Ctrl = X
+key R = R
+key V = LS

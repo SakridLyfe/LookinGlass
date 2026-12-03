@@ -1,0 +1,31 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Mario Golf: Super Rush
+match = mario golf
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Set power, topspin, jump
+B = Backspin, dash
+X = Map
+Y = Shot type
+L = Special Shot, special dash
+R = Rangefinder
+ZL = Zoom map
+ZR = Zoom map
+Up = Next club
+Down = Previous club
+Plus = Pause
+# The default keys, except:
+keys = default
+key Space = A
+key Left click = A
+key Right click = B
+key Left Shift = B
+key R = X
+key G = R
+key V = LS
+key Z = ZL
+key X = ZR

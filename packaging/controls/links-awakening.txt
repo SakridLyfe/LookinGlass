@@ -1,0 +1,28 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Gamepressure, Wikibooks (search summaries); map and interact from general knowledge (2026-12-01). Buttons without a confirmed use are left out.
+title = Zelda: Link's Awakening
+match = link's awakening
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Interact, pick up
+B = Sword
+X = Item
+Y = Item
+L = Dash
+R = Shield
+Plus = Inventory
+Minus = Map
+# The default keys, except:
+keys = default
+key Left click = B
+key Right click = R
+key Left Shift = L
+key Space = X
+key F = Y
+key R = Y
+key V = LS
+key Q = ZL
+key G = ZR

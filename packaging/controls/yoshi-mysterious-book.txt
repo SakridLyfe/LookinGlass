@@ -1,0 +1,22 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Game8 and Nintendo (search summaries) (2026-12-01). Buttons without a confirmed use are left out.
+title = Yoshi and the Mysterious Book
+match = mysterious book
+mouse = stick
+MoveUp = Up
+MoveLeft = Move left
+MoveDown = Down, crouch
+MoveRight = Move right
+A = Jump, flutter (hold)
+B = Gobble
+X = Tail flick
+R = Egg toss (twice)
+# The default keys, except:
+keys = default
+key Space = A
+key Left click = R
+key Right click = B
+key E = X
+key R = ZR
+key V = LS
+key G = ZL

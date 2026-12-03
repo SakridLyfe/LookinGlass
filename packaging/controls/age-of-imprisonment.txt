@@ -1,0 +1,25 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Game8 and others (search summaries) (2026-12-01). Buttons without a confirmed use are left out.
+title = Hyrule Warriors: Age of Imprisonment
+match = age of imprisonment
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+B = Dodge
+X = Strong attack
+Y = Regular attack
+L = Sync Strike
+ZL = Guard
+Up = Change character
+Down = Change character
+# The default keys, except:
+keys = default
+key Left click = Y
+key Right click = X
+key Left Shift = ZL
+key E = A
+key R = ZR
+key F = R
+key V = LS

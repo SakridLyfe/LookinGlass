@@ -1,0 +1,23 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: games.gg (search summary) (2026-12-01). Buttons without a confirmed use are left out.
+title = Mario Tennis Fever
+match = tennis fever
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Topspin, lob (A then B)
+B = Slice, drop (B then A)
+X = Fever Shot
+Y = Flat
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = B
+key Space = X
+key E = Y
+key F = Y
+key Left Shift = ZL
+key G = ZR
+key V = LS

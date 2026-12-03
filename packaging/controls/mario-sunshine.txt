@@ -1,0 +1,24 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Super Mario Sunshine (3D All-Stars)
+match = mario sunshine
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Jump, talk
+B = Jump
+X = Change nozzle
+Y = Pick up, dive
+L = Guidebook
+R = Stop and squirt
+ZL = Centre camera
+ZR = Squirt while running
+RS = Mario cam
+Plus = Pause
+Minus = Suspend menu
+# The default keys, except:
+keys = default
+key Right click = R
+key G = ZL

@@ -1,0 +1,28 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Pikipedia (2026-12-01). Buttons without a confirmed use are left out.
+title = Pikmin 3 Deluxe
+match = pikmin 3
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Throw, pluck, punch
+B = Whistle
+X = Charge
+Y = Action menu (hold)
+L = Change Pikmin type
+R = Change Pikmin type
+ZL = Camera behind you
+ZR = Lock on
+Up = Hint
+Plus = Pause
+Minus = Radar
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = B
+key Left Shift = ZR
+key Space = X
+key Z = ZL
+key V = LS

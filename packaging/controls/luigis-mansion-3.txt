@@ -1,0 +1,31 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Luigi's Mansion 3
+match = luigi's mansion 3
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Strobulb, slam
+B = Change movement
+X = With L: Dark-Light
+Y = Suction Shot
+L = Suction Shot
+R = Strobulb, slam
+ZL = Blow
+ZR = Vacuum
+RS = Gooigi (twice: store)
+Up = Map
+Right = Call Mario
+Down = Call Mario
+Left = Call Mario
+Plus = Pause
+Minus = Skip cutscene
+# The default keys, except:
+keys = default
+key Space = R
+key F = Y
+key R = X
+key Left Shift = B
+key V = LS

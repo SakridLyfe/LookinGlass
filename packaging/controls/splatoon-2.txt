@@ -1,0 +1,27 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: general knowledge, same layout as Splatoon 3 (2026-12-01). Buttons without a confirmed use are left out.
+title = Splatoon 2
+match = splatoon 2
+mouse = gyro
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+B = Jump
+X = Map
+Y = Reset camera
+R = Sub weapon
+ZL = Swim (hold)
+ZR = Shoot
+RS = Special
+# The default keys, except:
+keys = default
+key Left Shift = ZL
+key Right click = R
+key Q = RS
+key Tab = X
+key R = Y
+key F = L
+key E = A
+key V = LS
+key N = Minus

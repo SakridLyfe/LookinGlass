@@ -180,7 +180,14 @@ replaces the dead zone and curve settings. A warm-up spin first finds the HUD
 (blocks that stay put while the rest moves) and leaves it out. Vertical and
 diagonal swings at the end give the vertical speed and curve (Zelda: round
 stick, vertical roughly 0.77 * g^2.1 of horizontal g) and whether the game
-treats the stick's axes separately. The raw measurement is written to
+treats the stick's axes separately. Each starts at one end of the camera's
+vertical range (full tilt first; the other end if that one can't be
+followed) and is measured only until the camera stops, since some games
+(Pokémon Sword) allow only a narrow band. Games at 30 frames/s show each
+frame twice, so the tracker's speed (used to carry on over unmatched frames)
+is taken over ~0.1 s. A tilt measured well slower than a smaller one is
+measured again, and if the first and last full tilts differ by over 8% a
+third decides. The raw measurement is written to
 `~/.local/state/lookinglass/stick-<game>.txt`.
 
 ## Known limits

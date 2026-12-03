@@ -1,0 +1,29 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Xeno Series Wiki, StrategyWiki (search summary) (2026-12-01). Buttons without a confirmed use are left out.
+title = Xenoblade Chronicles 2
+match = xenoblade chronicles 2, xenoblade 2
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Special, interact
+B = Jump, art 3
+X = Art 1
+Y = Art 2
+R = Target (hold: alternate actions)
+ZL = Ally special
+ZR = Ally special, objective
+Up = Blade 1
+Right = Blade 2
+Down = Blade 3
+Left = All attack my target
+Plus = Chain Attack
+# The default keys, except:
+keys = default
+key Left click = A
+key V = LS
+key Z = ZL
+key G = ZR
+key Q = R
+key X = L

@@ -1,0 +1,29 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: StrategyWiki (search summary) (2026-12-01). Buttons without a confirmed use are left out.
+title = Bayonetta 3
+match = bayonetta 3
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Kick (hold: shoot)
+B = Jump
+X = Punch (hold: shoot)
+Y = Interact, shoot
+L = Change weapons
+ZL = Demon Slave
+ZR = Dodge, Witch Time
+Up = Choose demon
+Right = Choose demon
+Left = Choose demon
+# The default keys, except:
+keys = default
+key Left click = X
+key Right click = A
+key Left Shift = ZR
+key Q = ZL
+key E = Y
+key R = R
+key F = L
+key V = LS

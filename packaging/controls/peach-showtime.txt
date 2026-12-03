@@ -1,0 +1,20 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Princess Peach: Showtime!
+match = peach: showtime, princess peach
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Jump
+B = Action, pose
+X = Control hints
+Plus = Pause
+# The default keys, except:
+keys = default
+key Space = A
+key Left click = B
+key E = B
+key V = LS
+key Z = ZR

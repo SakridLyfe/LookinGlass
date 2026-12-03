@@ -1,0 +1,32 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Outsider Gaming; Let's Go, map and lock-on from general knowledge (2026-12-01). Buttons without a confirmed use are left out.
+title = Pokémon Scarlet and Violet
+match = pokemon scarlet, pokemon violet, scarlet and violet
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Talk, confirm
+B = Crouch, dash (riding), back
+X = Menu, Poké Balls (battle)
+Y = Map, jump (riding)
+L = Camera behind you
+R = Let's Go
+ZL = Lock on
+ZR = Throw Poké Ball
+Up = Items (battle)
+Down = Party (battle)
+Plus = Ride
+# The default keys, except:
+keys = default
+key Tab = X
+key Left Shift = B
+key Left Ctrl = B
+key M = Y
+key Space = Y
+key R = Plus
+key V = LS
+key Esc = B
+key F = R
+key N = Minus

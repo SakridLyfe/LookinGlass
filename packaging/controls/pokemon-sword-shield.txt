@@ -1,0 +1,38 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Checked against the Gamer Guides and GameAccess control lists, default scheme (2026-12-01). Buttons without a confirmed use are left out.
+title = Pokémon Sword and Shield
+match = pokemon sword, pokémon sword, pokemon shield, pokémon shield, sword and shield
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+Walk = Sneak in grass
+A = Interact, select
+B = Cancel, bike boost
+X = Menu, throw Poké Ball in battle
+Y = Y-Comm, move info in battle
+L = Camera behind you (Wild Area)
+ZL = Interact
+ZR = Interact
+LS = Whistle, bike bell
+RS = Camera zoom (Wild Area)
+Plus = Get on or off the bike
+Minus = Get on or off the bike
+Up = Move cursor
+Down = Move cursor
+Left = Move cursor
+Right = Move cursor
+# The default keys, except:
+keys = default
+key Left click = A
+key Right click = B
+key Space = A
+key Left Shift = B
+key Esc = B
+key Tab = X
+key R = Plus
+key M = Minus
+key V = LS
+key Z = ZL
+key G = ZR

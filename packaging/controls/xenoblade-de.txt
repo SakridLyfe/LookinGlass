@@ -1,0 +1,28 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Game8, Kotaku (search summaries); jump from general knowledge (2026-12-01). Buttons without a confirmed use are left out.
+title = Xenoblade Chronicles: Definitive Edition
+match = xenoblade chronicles definitive, xenoblade 1
+mouse = stick
+MoveUp = Move forward
+MoveLeft = Move left
+MoveDown = Move back
+MoveRight = Move right
+A = Use art, interact
+B = Jump
+L = Previous target
+R = Next target
+ZL = Camera
+ZR = Battle commands, story notes
+Right = Next art
+Left = Previous art
+Plus = Menu
+# The default keys, except:
+keys = default
+key Left click = A
+key 1 = Left
+key 2 = Right
+key 3 = Up
+key 4 = Down
+key V = LS
+key Z = ZL
+key G = ZR

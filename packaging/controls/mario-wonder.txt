@@ -1,0 +1,26 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Super Mario Bros. Wonder
+match = mario wonder, super mario bros. wonder, super mario bros wonder
+mouse = stick
+MoveUp = Up
+MoveLeft = Move left
+MoveDown = Down, crouch
+MoveRight = Move right
+A = Item balloon (hold)
+B = Jump, swim
+X = Greeting
+Y = Dash (hold), throw, power-up
+R = Spin jump
+ZL = Crouch, ground pound
+ZR = Spin jump
+Plus = Menu
+# The default keys, except:
+keys = default
+key Left Shift = Y
+key Left click = Y
+key Right click = ZR
+key Left Ctrl = ZL
+key F = X
+key R = A
+key V = LS

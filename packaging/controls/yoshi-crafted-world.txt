@@ -1,0 +1,27 @@
+# What the buttons do, and a suggested keyboard and mouse layout.
+# Names: Super Mario Wiki (2026-12-01). Buttons without a confirmed use are left out.
+title = Yoshi's Crafted World
+match = yoshi's crafted
+mouse = stick
+MoveUp = Up
+MoveLeft = Move left
+MoveDown = Down, crouch
+MoveRight = Move right
+A = Jump, flutter (hold)
+B = Tongue
+X = Aim, throw egg
+L = Crouch, swallow
+R = Aim, throw egg
+ZL = Crouch, swallow
+ZR = Aim, throw egg
+Up = Look up
+Plus = Pause
+Minus = Pause
+# The default keys, except:
+keys = default
+key Space = A
+key Left click = ZR
+key Right click = B
+key E = B
+key Left Ctrl = ZL
+key V = LS
