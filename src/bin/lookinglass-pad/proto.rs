@@ -179,8 +179,24 @@ pub fn read_by_type_handle(h: u16) -> u16 {
 // ---------------------------------------------------------------- flash
 
 /// Flash blocks the console reads during bring-up (from a real Pro Controller 2).
-pub fn flash_blocks() -> Vec<(u32, Vec<u8>)> {
-    let mut f013000 = unhex("010048454a37313030313132313234370000 7e056920010601232323a0a0a0e6e6e6323232");
+/// The controller's serial (flash 0x13002): a genuine Pro Controller 2's
+/// form, "HE" (Pro Controller 2) + plant "W7" + "000" + a 7-digit unit
+/// number, here made from the PC's Bluetooth address so it stays the same on
+/// this PC and is nobody else's. The console doesn't check it (as found by
+/// PicoSwitch2, docs/switch2/serial-generation.md); research notes commonly
+/// use a real third party's serial instead.
+pub fn serial(own: &[u8; 6]) -> String {
+    // FNV-1a
+    let h = own.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("HEW7000{:07}", h % 10_000_000)
+}
+
+/// Flash blocks the console reads during bring-up. Apart from the serial,
+/// as published from a real Pro Controller 2 (identity, stick calibration).
+pub fn flash_blocks(own: &[u8; 6]) -> Vec<(u32, Vec<u8>)> {
+    let mut f013000 = unhex("0100");
+    f013000.extend(serial(own).as_bytes());
+    f013000.extend(unhex("0000 7e056920010601232323a0a0a0e6e6e6323232"));
     f013000.resize(64, 0xFF);
     let mut f013080 = unhex("01add99a555665a0000aa0000ae2200ee2200e9aadd99aadd90aa5500aa5502ff6622ff6620affffb367832e665e3a065f");
     f013080.resize(64, 0xFF);
@@ -250,8 +266,12 @@ mod tests {
 
     #[test]
     fn flash() {
-        let f = flash_blocks();
+        let f = flash_blocks(&[1, 2, 3, 4, 5, 6]);
         assert_eq!(&flash_read(&f, 0x013000, 4), &[0x01, 0x00, 0x48, 0x45]);
+        let s = serial(&[1, 2, 3, 4, 5, 6]);
+        assert!(s.len() == 14 && s.starts_with("HEW7000") && s != serial(&[1, 2, 3, 4, 5, 7]), "{s}");
+        assert_eq!(&f[0].1[2..16], s.as_bytes());
+        assert_eq!(f[0].1.len(), 64);
         assert_eq!(f[0].1[16..22], [0x00, 0x00, 0x7e, 0x05, 0x69, 0x20]);
         assert_eq!(decode_cal(&f[2].1[0x28..0x31]), [1971.0, 2102.0, 1582.0, 1510.0, 1594.0, 1520.0]);
         assert_eq!(decode_cal(&f[3].1[0x28..0x31]), [2092.0, 2112.0, 1489.0, 1590.0, 1578.0, 1570.0]);

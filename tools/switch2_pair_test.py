@@ -487,7 +487,8 @@ READ_BY_TYPE_HANDLE = {0x0003: 0x0002, 0x0007: 0x0006}
 
 # Flash blocks the console reads during bring-up (captured from a real Pro Controller 2).
 FLASH = {
-    0x013000: bytes([0x01, 0x00, 0x48, 0x45, 0x4a, 0x37, 0x31, 0x30, 0x30, 0x31, 0x31, 0x32, 0x31, 0x32, 0x34, 0x37,
+    # Serial (14 chars at 0x13002) filled in by set_serial() from our address.
+    0x013000: bytes([0x01, 0x00]) + b"HEW70000000000" + bytes([
                      0x00, 0x00, 0x7e, 0x05, 0x69, 0x20, 0x01, 0x06, 0x01, 0x23, 0x23, 0x23, 0xa0, 0xa0, 0xa0, 0xe6,
                      0xe6, 0xe6, 0x32, 0x32, 0x32]) + b"\xff" * 27,
     0x013040: bytes.fromhex("3be0d341c6606abc4dd7a2bb711edd37"),
@@ -502,6 +503,18 @@ assert len(FLASH[0x013100]) == 24
 BLOB_11_03 = bytes([0x01, 0x20, 0x03, 0x00, 0x00, 0x0a, 0xe8, 0x1c, 0x3b, 0x79, 0x7d, 0x8b, 0x3a, 0x0a, 0xe8,
                     0x9c, 0x42, 0x58, 0xa0, 0x0b, 0x42, 0x0a, 0xe8, 0x9c, 0x41, 0x58, 0xa0, 0x0b, 0x41])
 assert len(BLOB_11_03) == 29
+
+
+def set_serial(local_le):
+    """Our own serial: a genuine Pro Controller 2's form, "HEW7000" + a 7-digit
+    unit number from the adapter address (FNV-1a, as lookinglass-pad does), so
+    it isn't a real third party's controller's. The console doesn't check it."""
+    h = 0xcbf29ce484222325
+    for b in local_le:
+        h = ((h ^ b) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    sn = f"HEW7000{h % 10_000_000:07d}".encode()
+    f = FLASH[0x013000]
+    FLASH[0x013000] = f[:2] + sn + f[16:]
 
 
 def flash_read(addr, n):
@@ -1327,6 +1340,7 @@ def main():
     mgmt = Mgmt()
     local_le, settings = mgmt.read_info()
     log(f"adapter hci{HCI_DEV} {fmt_addr(local_le)} settings {settings:#x}")
+    set_serial(local_le)
     if not settings & (1 << 9):
         raise SystemExit("LE is not enabled on the adapter")
 

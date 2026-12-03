@@ -610,6 +610,41 @@ src/audio.rs          game audio: card input -> default output, volume/mute (cpa
 src/settings.rs       persisted settings (volume, mute)
 src/stats.rs          per-frame records, summary, CSV
 src/clock.rs          shared monotonic timebase
-packaging/            .desktop template + icon (used by install.sh)
+packaging/            .desktop template, icon, service unit, game control lists
 install.sh            per-user install / update / uninstall
 ```
+
+## License
+
+LookinGlass is licensed under either of [Apache License 2.0](LICENSE-APACHE)
+or [MIT](LICENSE-MIT), at your option. Contributions are taken under the same
+terms.
+
+## Credits
+
+LookinGlass builds on other people's published work:
+
+- **Switch 2 controller protocol** (pairing handshake, GATT layout, bring-up
+  replies, stick calibration data): ndeadly's
+  [switch2_controller_research](https://github.com/ndeadly/switch2_controller_research),
+  the [espp](https://github.com/esp-cpp/espp) `switch2_pro` component (MIT) and
+  [zhantss/ESP32-BLE5-NSController-Emulator](https://github.com/zhantss/ESP32-BLE5-NSController-Emulator)
+  (MIT). Re-implemented here.
+- **Motion (gyro)**: the 30-byte motion format, quaternion packing and timing
+  follow [notsosaelin/PicoSwitch2](https://github.com/notsosaelin/PicoSwitch2)
+  (Apache-2.0), re-implemented here. Its notes also showed that the console
+  doesn't check a controller's serial, so LookinGlass makes its own from the
+  PC's Bluetooth address instead of reusing a real controller's.
+- **Upscaler**: written from AMD's published
+  [FidelityFX Super Resolution 1.0](https://github.com/GPUOpen-Effects/FidelityFX-FSR)
+  algorithm (MIT).
+- **Shader presets**: run by [librashader](https://github.com/SnowflakePowered/librashader)
+  (MPL-2.0). The libretro [slang-shaders](https://github.com/libretro/slang-shaders)
+  (GPL) are not included; `./install.sh --with-shaders` downloads them
+  separately.
+- **Game control lists** (`packaging/controls/`): button names gathered from
+  the guides and wikis named at the top of each file, written in our own
+  words. Game and console names are trademarks of their owners; LookinGlass
+  isn't affiliated with or endorsed by Nintendo.
+- Rust libraries listed in `Cargo.lock`, under their own (MIT, Apache-2.0,
+  MPL-2.0 and similar) licenses.

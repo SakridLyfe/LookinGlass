@@ -36,12 +36,13 @@ struct Pairing {
 
 impl Session {
     pub fn new(fd: OwnedFd, peer: ([u8; 6], u8), sh: Arc<Shared>) -> Arc<Self> {
+        let flash = flash_blocks(&sh.local_le);
         Arc::new(Self {
             fd,
             peer,
             sh,
             db: build_db(),
-            flash: flash_blocks(),
+            flash,
             mtu: AtomicU16::new(23),
             slock: Mutex::new(()),
             cccd: Mutex::new(HashMap::new()),

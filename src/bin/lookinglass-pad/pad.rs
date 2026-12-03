@@ -170,7 +170,8 @@ pub struct Pad {
 
 impl Pad {
     pub fn new() -> Arc<Self> {
-        let f = flash_blocks();
+        // Only the stick calibration is read here.
+        let f = flash_blocks(&[0; 6]);
         Arc::new(Self {
             state: Mutex::new(State {
                 b: [0; 5],

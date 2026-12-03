@@ -197,3 +197,6 @@ third decides. The raw measurement is written to
   An adapter with larger LE buffers would remove that cap.
 - Motion uses the 30-byte carrier format from notsosaelin/PicoSwitch2
   (Apache-2.0); the 40-byte form is only partly understood.
+- The controller serial the console reads (flash 0x13002) is our own,
+  made from the PC's Bluetooth address (`proto::serial`), not the real
+  controller's serial the research notes use. Not yet tried on the console.

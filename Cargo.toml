@@ -3,6 +3,7 @@ name = "lookinglass"
 version = "0.1.0"
 edition = "2024"
 default-run = "lookinglass"
+license = "MIT OR Apache-2.0"
 
 [dependencies]
 aes = "0.8"
