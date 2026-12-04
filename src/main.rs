@@ -38,7 +38,8 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 const HELP: &str = "\
 lookinglass [options]
-  --device PATH        capture device (default: Devices menu choice, else /dev/video0)
+  --device PATH        capture device: /dev/videoN on Linux, part of the name on Windows
+                       (default: Devices menu choice, else /dev/video0, or 4K60 Pro on Windows)
   --fullscreen         start fullscreen (borderless; lets KWin VRR follow the source)
   --monitor NAME       output for fullscreen, e.g. DP-6 (default: current)
   --present MODE       mailbox | fifo | relaxed | immediate (default mailbox)
@@ -2562,14 +2563,15 @@ fn main() -> Result<()> {
         let _ = notify_proxy.lock().unwrap().send_event(UserEvent::Frame);
     }));
 
-    // Capture device: command line, else Devices menu choice, else /dev/video0.
+    // Capture device: command line, else Devices menu choice, else the default.
     let saved = settings::Settings::load();
-    let wanted = args.device.clone().or_else(|| saved.get::<String>("video_device")).unwrap_or_else(|| "/dev/video0".into());
+    let default = capture::DEFAULT_DEVICE;
+    let wanted = args.device.clone().or_else(|| saved.get::<String>("video_device")).unwrap_or_else(|| default.into());
     let (device, source) = match capture::open(&wanted) {
         Ok(s) => (wanted, s),
-        Err(e) if args.device.is_none() && wanted != "/dev/video0" => {
-            log::warn!("saved capture device {wanted} unavailable ({e:#}); using /dev/video0");
-            ("/dev/video0".to_string(), capture::open("/dev/video0")?)
+        Err(e) if args.device.is_none() && wanted != default => {
+            log::warn!("saved capture device {wanted} unavailable ({e:#}); using {default}");
+            (default.to_string(), capture::open(default)?)
         }
         Err(e) => return Err(e),
     };

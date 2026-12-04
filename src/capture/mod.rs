@@ -14,6 +14,13 @@ pub mod v4l2;
 #[cfg(windows)]
 pub mod mf;
 
+/// Device opened when neither `--device` nor the Devices menu names one:
+/// a V4L2 node on Linux, a friendly-name substring on Windows.
+#[cfg(not(windows))]
+pub const DEFAULT_DEVICE: &str = "/dev/video0";
+#[cfg(windows)]
+pub const DEFAULT_DEVICE: &str = "4K60 Pro";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
     /// Packed 24-bit B,G,R (V4L2 `BGR3`).
@@ -192,7 +199,11 @@ pub fn list_devices() -> Vec<(String, String)> {
     {
         v4l2::list_devices()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        mf::list_devices()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         Vec::new()
     }
