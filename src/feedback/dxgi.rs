@@ -51,6 +51,11 @@ pub struct DxgiFeedback {
     /// Shown frames whose vblank began before the present (VRR waiting).
     vrr_waits: u64,
     warned: bool,
+    /// Vblank count of the last shown present, and the sum of steps between
+    /// shown presents: refreshes per frame, independent of our timestamps
+    /// (4 at a fixed 240 Hz for a 60 Hz source, ~1-2 under VRR).
+    last_vblank: Option<u32>,
+    vblank_steps: (u64, u64),
 }
 
 impl DxgiFeedback {
@@ -78,6 +83,7 @@ impl DxgiFeedback {
         self.pending.clear();
         self.last_count = 0;
         self.sync_anchor = None;
+        self.last_vblank = None;
         if let Some(s) = &sc {
             self.refresh_ns = nominal_refresh_ns(s).unwrap_or(0);
             self.refresh_from = "display mode";
@@ -114,6 +120,7 @@ impl DxgiFeedback {
             if e.code() == DXGI_ERROR_FRAME_STATISTICS_DISJOINT {
                 self.disjoint += 1;
                 self.sync_anchor = None;
+                self.last_vblank = None;
             }
             return;
         }
@@ -122,6 +129,14 @@ impl DxgiFeedback {
         }
         self.last_count = st.PresentCount;
         self.measure_refresh(&st);
+        if let Some(v) = self.last_vblank {
+            let step = st.PresentRefreshCount.wrapping_sub(v) as u64;
+            if (1..64).contains(&step) {
+                self.vblank_steps.0 += step;
+                self.vblank_steps.1 += 1;
+            }
+        }
+        self.last_vblank = Some(st.PresentRefreshCount);
 
         // The sync sample may be a few vblanks after the one the present
         // was shown at.
@@ -158,13 +173,14 @@ impl DxgiFeedback {
         self.poll(out);
         if self.sc.is_some() {
             log::info!(
-                "DXGI feedback: {} shown ({} during a VRR wait: time = present, a lower bound), {} overtaken before read, {} disjoint, refresh {:.4} ms ({})",
+                "DXGI feedback: {} shown ({} during a VRR wait: time = present, a lower bound), {} overtaken before read, {} disjoint, refresh {:.4} ms ({}), {:.2} refreshes per shown frame",
                 self.shown,
                 self.vrr_waits,
                 self.overtaken,
                 self.disjoint,
                 self.refresh_ns as f64 / 1e6,
-                self.refresh_from
+                self.refresh_from,
+                self.vblank_steps.0 as f64 / self.vblank_steps.1.max(1) as f64
             );
         }
     }

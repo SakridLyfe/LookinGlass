@@ -578,20 +578,46 @@ while another app streams a different format.
 
 Audio for live play is handled by the `switch2-audio` PipeWire loopback.
 
-## Windows port: status and plan
+## Windows (2026-12-03)
 
-Setup steps and the task list are in [WINDOWS.md](WINDOWS.md).
+Setup steps and the remaining task list are in [WINDOWS.md](WINDOWS.md).
+Capture (Media Foundation), the QPC clock and presentation feedback (DXGI
+frame statistics on the DX12 backend) work; NV12 isn't needed, since the
+card starts in YUY2. Recording isn't ported yet, and `lookinglass-pad` is
+Linux-only.
 
+Setup: same PC as above, Windows 11, RTX 5080 (DX12, driver 621.40), Elgato
+4K60 Pro MK.2 Windows driver. Source is 1920x1080 YUY2 at 59.940 Hz. Times
+are from the Media Foundation sample time (QPC), in ms.
 
-- Shared and working: window, wgpu renderer, shaders, mailbox, stats,
-  pacing logic.
-- `src/capture/mf.rs`: the Media Foundation source reader. Its header has
-  the plan: `MF_LOW_LATENCY`, native type with no converters, YUY2/NV12
-  (NV12 needs one more shader path), and media-type-changed handling as the
-  equivalent of `SOURCE_CHANGE`.
-- `src/clock.rs`: QPC timebase.
-- `src/feedback/`: DXGI frame statistics in place of `wp_presentation`.
-- Run it on the Windows machine with the Elgato driver, then compare.
+**App pipeline:** driver ts → dequeue 0.20 p50 / 0.23 p99 (Media
+Foundation's delivery, vs 0.006 on Linux). Dequeue → present done 0.70 p50
+/ 0.90 p99. No frames superseded, no sequence (timestamp) gaps.
+
+| mode | driver ts → on screen p50 / p99 / max | on-screen interval sd | judder (intervals off by > 2 ms) |
+|---|---|---|---|
+| **Fullscreen DISPLAY2, 4K 240 Hz, G-Sync (90 s)** | **0.90 / 1.11 / 1.84 (lower bound)** | **0.63 ms** | **23 / 5331** |
+| Windowed 1920x1080 on DISPLAY2, G-Sync windowed (60 s) | 1.01 / 1.42 / 1.85 (lower bound) | 0.71 ms | 31 / 3501 |
+| Fullscreen DISPLAY1, 1080p 240 Hz fixed, pacing off / on | to do: needs G-Sync off | | |
+
+Notes:
+- **Under G-Sync, "on screen" is a lower bound.** DXGI reports the QPC time
+  at which the vblank started. Under VRR the panel waits in that vblank
+  until the flip arrives, so the reported time is before the present.
+  Those frames are stamped when the present returned (feedback flags 0x1
+  instead of 0x3). That these runs really are VRR is shown independently
+  by the vblank counter: 1.2 refreshes per shown frame, against exactly 4
+  at a fixed 240 Hz. PresentMon (elevated) can confirm the real flip time.
+- **The on-screen jitter comes from the driver, not the app.** The Windows
+  driver delivers frames with sd 0.62 ms (p1 15.1 / p99 18.1 ms), against
+  ~0.1 ms for sc0710 on Linux. VRR shows each frame as it arrives, so the
+  screen inherits that spread (sd 0.63). Smoothing it would mean holding
+  frames, trading latency for evenness.
+- G-Sync also covers the windowed run (enabled for "windowed and full
+  screen mode"), so windowed is VRR too and only ~0.1 ms slower.
+- Audio (WASAPI via cpal, the card's endpoint found automatically)
+  measured 44–52 ms latency, well above the ~10 ms target in WINDOWS.md
+  task 7.
 
 ## Layout
 
