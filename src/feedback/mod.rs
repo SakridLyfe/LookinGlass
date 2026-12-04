@@ -1,6 +1,6 @@
 //! Compositor presentation feedback: when did a given present actually reach
-//! the screen? Wayland: `wp_presentation`. Windows (todo): DXGI
-//! `GetFrameStatistics` / `IPresentationManager`.
+//! the screen? Wayland: `wp_presentation`. Windows: DXGI
+//! `GetFrameStatistics` on the DX12 swap chain.
 
 #[derive(Clone, Copy, Debug)]
 pub enum Feedback {
@@ -13,6 +13,9 @@ pub enum Feedback {
         /// hw_completion=4, zero_copy=8).
         flags: u32,
     },
+    /// Never sent on Windows: DXGI can't tell a discarded present from one
+    /// that was shown and overtaken before we read the statistics.
+    #[cfg_attr(windows, allow(dead_code))]
     Discarded,
 }
 
@@ -21,14 +24,20 @@ mod wayland;
 #[cfg(target_os = "linux")]
 pub use wayland::WaylandFeedback as PresentFeedback;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod dxgi;
+#[cfg(windows)]
+pub use dxgi::DxgiFeedback as PresentFeedback;
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub struct PresentFeedback;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl PresentFeedback {
     pub fn new(_w: &winit::window::Window) -> anyhow::Result<Self> {
         anyhow::bail!("presentation feedback not implemented on this platform")
     }
+    pub fn attach(&mut self, _r: &crate::render::Renderer) {}
     pub fn request(&mut self, _tag: usize) {}
     pub fn flush(&self) {}
     pub fn poll(&mut self, _out: &mut Vec<(usize, Feedback)>) {}
