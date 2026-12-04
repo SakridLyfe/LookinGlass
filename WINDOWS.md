@@ -1,13 +1,20 @@
 # LookinGlass on Windows
 
-Status (2026-11-29):
+Status (2026-12-03):
 - **Linux works.** See README.md for the numbers.
-- **On Windows the window, renderer, stats and pacing are shared code, but
-  capture is a stub.** `src/capture/mf.rs` returns "Media Foundation capture
-  backend is not implemented yet".
-- The Windows build itself hasn't been compiled yet. All Linux-only code is
-  behind `cfg(target_os = "linux")`, so it is expected to build. First job:
-  confirm that.
+- **Windows builds and captures.** Tasks 1-3 below are done: the build is
+  clean (`lookinglass-pad` is Linux-only and says so), `src/capture/mf.rs`
+  streams the 4K60 Pro MK.2 through Media Foundation, and `clock.rs` is QPC.
+- First numbers (1080p59.94 YUY2, RTX 5080, Vulkan, 4K fullscreen, no
+  presentation feedback yet): driver timestamp -> present done 0.84 ms p50 /
+  1.16 ms p99, 0 sequence gaps, forced renegotiation ~50 ms. MF sample times
+  are QPC-based, so `driver ts -> dequeue` (~0.2 ms) is real.
+- The driver offers YUY2, YV12, NV12, RGB24, RGB32 and P010 at the current
+  input size; it starts in **YUY2**, so task 4 (NV12) isn't needed.
+  RGB24 (`--pixel-format bgr3`) is bottom-up and gets flipped with a copy:
+  ~1 ms slower than YUY2.
+- Next: task 5 (DXGI presentation feedback; until then "ON SCREEN" rows
+  read "no data").
 
 This file is the hand-over for the Windows session: set up the machine, then
 work through the task list.
