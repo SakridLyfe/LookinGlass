@@ -1904,6 +1904,9 @@ impl App {
     fn present_queued(&mut self, q: Queued) {
         let sync = self.av_sync();
         let Some(r) = self.renderer.as_mut() else { return };
+        if let Some(fb) = &mut self.feedback {
+            fb.attach(r);
+        }
         r.select(q.slot);
         let sync_ns = now_ns().saturating_sub(q.t_take);
         let tag = self.stats.records.len();
@@ -2580,7 +2583,10 @@ fn main() -> Result<()> {
     log::info!("capture: {source_desc}, current format {}", source.current_format());
 
     let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(event_loop.owned_display_handle()));
-    desc.backends = wgpu::Backends::PRIMARY;
+    // Windows: DX12, whose DXGI swap chain gives presentation feedback.
+    // WGPU_BACKEND=vulkan (etc.) overrides.
+    desc.backends = wgpu::Backends::from_env()
+        .unwrap_or(if cfg!(windows) { wgpu::Backends::DX12 } else { wgpu::Backends::PRIMARY });
     let instance = wgpu::Instance::new(desc);
 
     let mut app = App {

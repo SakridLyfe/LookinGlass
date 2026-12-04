@@ -182,6 +182,13 @@ fn make_pipeline(
 }
 
 impl Renderer {
+    /// The DXGI swap chain behind the surface, when wgpu runs on DX12 (for
+    /// presentation feedback). Changes when the surface is reconfigured.
+    #[cfg(windows)]
+    pub fn dxgi_swap_chain(&self) -> Option<windows::Win32::Graphics::Dxgi::IDXGISwapChain3> {
+        unsafe { self.surface.as_hal::<wgpu::hal::api::Dx12>() }.and_then(|s| s.swap_chain())
+    }
+
     pub fn new(
         instance: &wgpu::Instance,
         window: Arc<Window>,

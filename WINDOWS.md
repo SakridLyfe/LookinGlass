@@ -13,8 +13,22 @@ Status (2026-12-03):
   input size; it starts in **YUY2**, so task 4 (NV12) isn't needed.
   RGB24 (`--pixel-format bgr3`) is bottom-up and gets flipped with a copy:
   ~1 ms slower than YUY2.
-- Next: task 5 (DXGI presentation feedback; until then "ON SCREEN" rows
-  read "no data").
+- Task 5 is done: Windows now defaults to the **DX12** backend
+  (`WGPU_BACKEND=vulkan` still works, without feedback), and
+  `src/feedback/dxgi.rs` turns `GetFrameStatistics` into per-frame
+  `Presented` events. At a fixed refresh the vblank QPC time is the scanout
+  time. Under G-Sync it is when the panel *started waiting* in vblank, often
+  before the present; those frames (nearly all at 60 fps on the 240 Hz
+  monitor) are stamped when the present returned: a lower bound, flagged
+  vsync-only (0x1) instead of 0x3.
+- G-Sync fullscreen, 1080p59.94, Mailbox: driver timestamp -> on screen
+  0.94 ms p50 / 1.25 ms p99 (lower bound), on-screen interval sd 0.64 ms,
+  2 of 833 intervals off by >2 ms; the pacer detects VRR and stays off.
+  Fifo is the same within noise.
+- Still to do for task 5: confirm the VRR numbers with PresentMon (needs an
+  elevated terminal: `winget install Intel.PresentMon.Console`, then
+  `presentmon --process_name lookinglass.exe --output_file pm.csv` while
+  running; compare `MsUntilDisplayed`). Next: task 6, the comparison matrix.
 
 This file is the hand-over for the Windows session: set up the machine, then
 work through the task list.

@@ -66,6 +66,9 @@ impl WaylandFeedback {
         format!("wp_presentation v{} (clock {:?})", self.presentation.version(), self.state.clock_id)
     }
 
+    /// Nothing to follow: feedback is per wl_surface, not per swapchain.
+    pub fn attach(&mut self, _r: &crate::render::Renderer) {}
+
     /// Ask for feedback on the next commit of the window surface.
     pub fn request(&mut self, tag: usize) {
         self.presentation.feedback(&self.surface, &self.qh, tag);
