@@ -8,8 +8,41 @@
 //! is read when the service isn't running. Stats older than 2 s are ignored.
 
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
+
+/// The lookinglass-pad service is Linux-only, so elsewhere connecting always
+/// fails and the client just stays unavailable.
+#[cfg(not(unix))]
+struct UnixStream(std::convert::Infallible);
+
+#[cfg(not(unix))]
+impl UnixStream {
+    fn connect(_path: &str) -> std::io::Result<Self> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn try_clone(&self) -> std::io::Result<Self> {
+        match self.0 {}
+    }
+}
+
+#[cfg(not(unix))]
+impl std::io::Read for UnixStream {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        match self.0 {}
+    }
+}
+
+#[cfg(not(unix))]
+impl std::io::Write for UnixStream {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        match self.0 {}
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self.0 {}
+    }
+}
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const SOCKET: &str = "/run/lookinglass/pad.sock";

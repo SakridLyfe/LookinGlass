@@ -28,32 +28,59 @@
 //! the kernel with "Load Long Term Keys"; whole input reports sent through a
 //! raw HCI socket. The Python prototype is tools/switch2_pair_test.py.
 
+// The bridge needs the kernel's Bluetooth management and raw HCI sockets and
+// uinput, so everything below is Linux-only; elsewhere the binary only says so.
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("lookinglass-pad: the controller bridge needs Linux (kernel Bluetooth mgmt and HCI sockets)");
+    std::process::exit(1);
+}
+
+#[cfg(target_os = "linux")]
 mod bt;
+#[cfg(target_os = "linux")]
 mod kbm;
+#[cfg(target_os = "linux")]
 #[path = "../../response.rs"]
 mod response;
+#[cfg(target_os = "linux")]
 #[path = "../../keymap.rs"]
 mod keymap;
+#[cfg(target_os = "linux")]
 mod monitor;
+#[cfg(target_os = "linux")]
 mod pad;
+#[cfg(target_os = "linux")]
 mod proto;
+#[cfg(target_os = "linux")]
 mod session;
+#[cfg(target_os = "linux")]
 mod stats;
 
+#[cfg(target_os = "linux")]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(target_os = "linux")]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(target_os = "linux")]
 use std::path::PathBuf;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(target_os = "linux")]
 use std::sync::mpsc;
+#[cfg(target_os = "linux")]
 use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
 static STOP: AtomicBool = AtomicBool::new(false);
 
+#[cfg(target_os = "linux")]
 extern "C" fn on_signal(_: i32) {
     STOP.store(true, Ordering::SeqCst);
 }
 
+#[cfg(target_os = "linux")]
 /// The console we paired with and the shared key, so it can reconnect without
 /// pairing again (a real controller keeps this in its flash).
 #[derive(Clone, Copy)]
@@ -65,6 +92,7 @@ pub struct Bond {
     pub ltk: [u8; 16],
 }
 
+#[cfg(target_os = "linux")]
 pub struct Shared {
     pub mgmt: bt::Mgmt,
     pub raw: Option<bt::RawAcl>,
@@ -82,6 +110,7 @@ pub struct Shared {
     advertising: AtomicBool,
 }
 
+#[cfg(target_os = "linux")]
 impl Shared {
     fn bond_path(&self) -> PathBuf {
         self.state_dir.join("bond.json")
@@ -195,10 +224,12 @@ impl Shared {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn hexs(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+#[cfg(target_os = "linux")]
 fn parse_bond(t: &str) -> Option<Bond> {
     let v: serde_json::Value = serde_json::from_str(t).ok()?;
     let console = bt::parse_addr(v["console"].as_str()?)?;
@@ -207,11 +238,13 @@ fn parse_bond(t: &str) -> Option<Bond> {
     Some(Bond { console, typ: v["type"].as_u64().unwrap_or(1) as u8, host, ltk })
 }
 
+#[cfg(target_os = "linux")]
 fn set_mode(p: &std::path::Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
 }
 
+#[cfg(target_os = "linux")]
 enum Cmd {
     Enable,
     Disable,
@@ -220,10 +253,12 @@ enum Cmd {
     Wake,
 }
 
+#[cfg(target_os = "linux")]
 fn socket_path() -> PathBuf {
     PathBuf::from(std::env::var("LOOKINGLASS_PAD_SOCKET").unwrap_or_else(|_| "/run/lookinglass/pad.sock".into()))
 }
 
+#[cfg(target_os = "linux")]
 /// `lookinglass-pad ctl <enable|disable|pair|forget|wake|recenter|status>`
 fn ctl(cmd: &str) -> anyhow::Result<()> {
     let mut s = UnixStream::connect(socket_path())?;
@@ -244,6 +279,7 @@ fn ctl(cmd: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("ctl") {
@@ -260,6 +296,7 @@ fn main() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn run() -> anyhow::Result<()> {
     if !proto::self_test() {
         anyhow::bail!("pairing crypto self-test failed");
@@ -333,6 +370,7 @@ fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 /// Runs the bridge while enabled: ATT listener, advertising, one console session.
 fn manager(sh: &Arc<Shared>, rx: mpsc::Receiver<Cmd>) {
     let mut listener: Option<bt::AttListener> = None;
@@ -456,6 +494,7 @@ fn manager(sh: &Arc<Shared>, rx: mpsc::Receiver<Cmd>) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn set_enabled(sh: &Shared, on: bool) {
     sh.enabled.store(on, Ordering::SeqCst);
     let _ = std::fs::create_dir_all(&sh.state_dir);
@@ -463,6 +502,7 @@ fn set_enabled(sh: &Shared, on: bool) {
     log::info!("bridge {}", if on { "enabled" } else { "disabled" });
 }
 
+#[cfg(target_os = "linux")]
 /// Stop advertising, drop the console link, and give bluetoothd its key list back.
 fn stop_bridge(sh: &Shared, session: Option<Arc<session::Session>>) {
     if let Some(s) = session {
@@ -484,6 +524,7 @@ fn stop_bridge(sh: &Shared, session: Option<Arc<session::Session>>) {
     }
 }
 
+#[cfg(target_os = "linux")]
 /// While disconnected (and paired), a button press sends the wake signal.
 fn spawn_wake_on_press(sh: Arc<Shared>) {
     std::thread::spawn(move || {
@@ -503,8 +544,10 @@ fn spawn_wake_on_press(sh: Arc<Shared>) {
     });
 }
 
+#[cfg(target_os = "linux")]
 static WAKE: AtomicBool = AtomicBool::new(false);
 
+#[cfg(target_os = "linux")]
 fn spawn_control(path: &std::path::Path, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) -> anyhow::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -538,6 +581,7 @@ fn spawn_control(path: &std::path::Path, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>)
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn group_id(g: &str) -> Option<u32> {
     if let Ok(n) = g.parse() {
         return Some(n);
@@ -547,6 +591,7 @@ fn group_id(g: &str) -> Option<u32> {
     (!p.is_null()).then(|| unsafe { (*p).gr_gid })
 }
 
+#[cfg(target_os = "linux")]
 fn client(stream: UnixStream, sh: Arc<Shared>, tx: mpsc::Sender<Cmd>) {
     let Ok(w) = stream.try_clone() else { return };
     let w = Arc::new(Mutex::new(w));
