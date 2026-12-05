@@ -28,6 +28,10 @@ const EARLY_TOLERANCE_MS: f64 = 0.25;
 const GRID_WINDOW: usize = 120;
 /// A learned "ambiguous zone" wider than this is noise, not a deadline.
 const MAX_ZONE_HALF_MS: f64 = 0.75;
+/// Feedback flag (beyond wp_presentation's kinds): the platform knows this
+/// frame flipped at a fixed-grid vblank, not on arrival (DXGI: the vblank
+/// began after the present). Never set on Wayland.
+pub const FLAG_ON_GRID: u32 = 0x100;
 
 #[derive(Default)]
 pub struct Pacer {
@@ -51,6 +55,11 @@ pub struct Pacer {
     vrr_latched: bool,
     /// Recent present → on-screen times (ms).
     lat: VecDeque<f64>,
+    /// Recent frames: did the platform confirm a fixed-grid flip
+    /// (`FLAG_ON_GRID`)? Then the VRR guesses below don't apply: without a
+    /// compositor (Windows fullscreen) a fixed-refresh flip can come right
+    /// after the present and look like VRR.
+    confirmed: VecDeque<bool>,
     pub held: u64,
     pub held_ns: u64,
     pub switches: u64,
@@ -112,6 +121,11 @@ impl Pacer {
         self.vrr_latched
     }
 
+    /// The platform says (nearly) every recent frame flipped on the grid.
+    fn platform_fixed(&self) -> bool {
+        self.confirmed.len() >= 30 && self.confirmed.iter().filter(|&&c| c).count() * 10 >= self.confirmed.len() * 9
+    }
+
     /// Decide how long to hold a present that is about to happen at `now`.
     pub fn hold_ns(&mut self, now: u64, source_period_ns: u64) -> u64 {
         if !self.enabled || !self.fixed_grid() || !self.integer_ratio(source_period_ns) {
@@ -149,6 +163,11 @@ impl Pacer {
         if self.refresh != 0 && self.refresh != refresh_ns as u64 {
             self.reset();
         }
+        self.confirmed.push_back(flags & FLAG_ON_GRID != 0);
+        if self.confirmed.len() > GRID_WINDOW {
+            self.confirmed.pop_front();
+        }
+        let platform_fixed = self.platform_fixed();
         self.refresh = refresh_ns as u64;
         if d_ms.is_nan() {
             return;
@@ -162,7 +181,7 @@ impl Pacer {
         // after present; a fixed-refresh compositor (KWin) adds at least a
         // refresh. At 60 Hz on a 240 Hz-max panel VRR flips also land on the
         // 240 Hz grid, so the "shown early" test alone can miss VRR.
-        if !self.vrr_latched && self.lat.len() >= 30 {
+        if !self.vrr_latched && !platform_fixed && self.lat.len() >= 30 {
             let mut v: Vec<f64> = self.lat.iter().copied().collect();
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());
             if v[v.len() / 2] < 0.3 * self.refresh as f64 / 1e6 {
@@ -174,14 +193,16 @@ impl Pacer {
                 }
             }
         }
-        self.on_grid.push_back(latency + EARLY_TOLERANCE_MS >= d_ms as f64);
+        // With the platform's word for it, an "early" flip is a prediction
+        // error, not VRR.
+        self.on_grid.push_back(platform_fixed || latency + EARLY_TOLERANCE_MS >= d_ms as f64);
         if self.on_grid.len() > GRID_WINDOW {
             self.on_grid.pop_front();
         }
         // A fixed-refresh display never shows a frame before the next vblank;
         // if ≥10 % of recent frames did, this is VRR. Latch it.
         let early = self.on_grid.iter().filter(|&&g| !g).count();
-        if !self.vrr_latched && self.on_grid.len() >= 30 && early * 10 >= self.on_grid.len() {
+        if !self.vrr_latched && !platform_fixed && self.on_grid.len() >= 30 && early * 10 >= self.on_grid.len() {
             self.vrr_latched = true;
             self.late = false;
             self.hist.clear();
