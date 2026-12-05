@@ -10,6 +10,9 @@
 #   ./install.sh --uninstall
 #   ./install.sh --service               install the controller bridge service (sudo)
 #   ./install.sh --uninstall-service
+#   ./install.sh --testing               build the testing build here and add a
+#                                        "LookinGlass Testing" menu entry for it
+#   ./install.sh --uninstall-testing
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -62,6 +65,28 @@ if [[ "${1:-}" == "--uninstall-service" ]]; then
     sudo rm -fv /etc/systemd/system/lookinglass-pad.service /usr/local/bin/lookinglass-pad
     sudo systemctl daemon-reload
     echo "Removed the service (pairing kept in /var/lib/lookinglass-pad)."
+    exit 0
+fi
+
+# Testing build (plain `cargo build`, own settings; see src/paths.rs): a menu
+# entry that starts target/release/lookinglass from this checkout, so each
+# `cargo build --release` updates what it runs. Nothing is copied.
+if [[ "${1:-}" == "--testing" ]]; then
+    env -u LOOKINGLASS_CHANNEL cargo build --release
+    install -Dm644 packaging/lookinglass-testing.svg "$ICONS/lookinglass-testing.svg"
+    mkdir -p "$APPS"
+    # The file name matches the testing build's Wayland app id, so KDE
+    # pairs the window with this entry and its icon.
+    sed -e "s|@BIN@|$PWD/target/release/lookinglass|g" -e "s|@ARGS@||g" -e "s| *$||"         -e "s|^Name=LookinGlass$|Name=LookinGlass Testing|"         -e "s|^Comment=.*|Comment=Testing build from $PWD|"         -e "s|^Icon=lookinglass$|Icon=lookinglass-testing|"         -e "s|^StartupWMClass=lookinglass$|StartupWMClass=lookinglass-testing|"         packaging/lookinglass.desktop.in > "$APPS/lookinglass-testing.desktop"
+    command -v desktop-file-validate >/dev/null && desktop-file-validate "$APPS/lookinglass-testing.desktop"
+    refresh
+    echo "Menu entry: LookinGlass Testing -> $PWD/target/release/lookinglass"
+    exit 0
+fi
+if [[ "${1:-}" == "--uninstall-testing" ]]; then
+    rm -fv "$APPS/lookinglass-testing.desktop" "$ICONS/lookinglass-testing.svg"
+    refresh
+    echo "Removed the LookinGlass Testing menu entry (settings kept)."
     exit 0
 fi
 

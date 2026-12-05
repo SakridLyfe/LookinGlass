@@ -3,6 +3,10 @@
 //! Every captured frame is uploaded and presented as soon as it is dequeued;
 //! there is no render tick. See README.md.
 
+// Release builds on Windows open no console window (logs: lookinglass.log,
+// see logfile.rs). Debug builds keep the console.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod audio;
 mod calibrate;
 mod capture;
@@ -13,6 +17,7 @@ mod feedback;
 #[cfg(target_os = "linux")]
 mod hdrmode;
 mod keymap;
+mod logfile;
 mod overlay;
 mod panel;
 #[cfg(target_os = "linux")]
@@ -2547,11 +2552,10 @@ const GAME_KEYS: [&str; 16] = [
 ];
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"))
-        .format_timestamp_millis()
-        .init();
+    logfile::attach_console();
     let args = parse_args()?;
-    log::info!("{} {}", paths::APP_NAME, paths::build_desc());
+    logfile::init();
+    log::info!("{}", paths::describe());
     paths::seed_testing_settings();
 
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;

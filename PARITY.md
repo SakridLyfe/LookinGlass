@@ -5,7 +5,7 @@ tracks where each feature stands. **Update it in the same commit as any
 change that adds, removes or fixes a feature on either platform**, and
 bump the date.
 
-Last updated: 2026-12-05 (testing build kept separate).
+Last updated: 2026-12-05 (Windows installer, portable mode, testing launchers).
 
 Legend:
 - ✅ works and was tested on this platform
@@ -75,7 +75,12 @@ See [PACKAGING.md](PACKAGING.md) for the plan.
 |---|---|---|---|
 | Testing build kept apart from the installed app (own name, settings, window class) | 🟡 not run yet | ✅ | `src/paths.rs`; plain `cargo build` = testing, `LOOKINGLASS_CHANNEL=stable` = normal |
 | `--version` | 🟡 | ✅ | |
-| Standard install (app menu, uninstall) | 🟡 `install.sh` (per user, builds from source) | ❌ | plan: Arch package / Windows installer |
-| Portable install (one folder, settings beside the program) | ❌ | ❌ | plan: `portable` marker file, AppImage / zip |
+| One-click launcher for the testing build | 🟡 `./install.sh --testing` (menu entry; not run yet) | ✅ `testing.cmd` (Start-menu entry) | both start `target/release` from the checkout |
+| Own icon for the testing build (orange T) | 🟡 | ✅ | `packaging/lookinglass-testing.svg`, `packaging/windows/*.ico` |
+| Log file (`lookinglass.log`, last 3 runs, in the state folder) | 🟡 | ✅ | `src/logfile.rs` |
+| No console window; program icon and version info | ➖ | ✅ | release builds; started from a terminal, it still prints there |
+| Standard install (app menu, uninstall) | 🟡 `install.sh` (per user, builds from source) | 🟡 Inno Setup script written, not compiled yet | plan: Arch package; `packaging/windows/build.ps1` |
+| Portable mode (`LookinGlass-data` next to the program) | 🟡 code shared, not run | ✅ | `src/paths.rs` |
+| Portable package | ❌ AppImage planned | ✅ zip (`build.ps1`); installer's Portable option untested | |
 | Prebuilt release downloads | ❌ | ❌ | plan: GitHub Actions on tags |
 | CI build check | ❌ | ❌ | both platforms, on every push |

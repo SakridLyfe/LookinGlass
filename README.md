@@ -597,6 +597,20 @@ Audio for live play is handled by the `switch2-audio` PipeWire loopback.
 
 ## Windows (2026-12-03)
 
+**Install:** `packaging\windowsuild.ps1` makes the normal app's
+installer (`target\dist\LookinGlass-<version>-setup.exe`). It offers a
+standard install (Start menu, uninstaller, no admin prompt) or a portable
+one. It also makes a portable zip. Settings are in `%APPDATA%\LookinGlass`;
+the portable copy keeps them in its `LookinGlass-data` folder instead.
+Release builds open no console window and log to
+`%LOCALAPPDATA%\LookinGlass\lookinglass.log`.
+
+**Testing build:** `testing.cmd` builds this checkout and adds a
+**LookinGlass Testing** Start-menu entry (`-Desktop` for a desktop
+shortcut, `-Run` to start it, `-Remove`). It has an orange "T" on its
+icon and its own settings and log in `LookinGlass Testing` folders.
+(Linux: `./install.sh --testing`.)
+
 Setup steps and the remaining task list are in [WINDOWS.md](WINDOWS.md).
 Capture (Media Foundation), the QPC clock and presentation feedback (DXGI
 frame statistics on the DX12 backend) work; NV12 isn't needed, since the

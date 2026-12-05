@@ -10,6 +10,10 @@
 //!
 //! Shaders and recordings are shared by both: they're content, not state.
 //!
+//! **Portable:** if a folder named `LookinGlass-data` sits next to the
+//! program (for an AppImage: next to the `.AppImage` file), everything
+//! below lives in it instead, and nothing is written anywhere else.
+//!
 //! | what | Linux | Windows |
 //! |---|---|---|
 //! | settings, own control lists | `$XDG_CONFIG_HOME/<id>` | `%APPDATA%\<name>` |
@@ -20,7 +24,11 @@
 //! id/name: `lookinglass` / `LookinGlass` (stable), `lookinglass-testing` /
 //! `LookinGlass Testing` (testing).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// Name of the folder that makes an install portable.
+pub const PORTABLE_DIR: &str = "LookinGlass-data";
 
 #[cfg(lg_stable)]
 pub const TESTING: bool = false;
@@ -46,6 +54,28 @@ pub fn build_desc() -> String {
         s += &format!(" ({hash})");
     }
     s
+}
+
+/// The portable data folder, if this is a portable install.
+pub fn portable_dir() -> Option<&'static Path> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        // AppImage: current_exe() is inside the read-only mount; APPIMAGE
+        // is the real file.
+        let exe = env("APPIMAGE").or_else(|| std::env::current_exe().ok())?;
+        let dir = exe.parent()?.join(PORTABLE_DIR);
+        dir.is_dir().then_some(dir)
+    })
+    .as_deref()
+}
+
+/// One line for the log: build, and where settings live.
+pub fn describe() -> String {
+    let place = match portable_dir() {
+        Some(p) => format!("portable, data in {}", p.display()),
+        None => format!("settings in {}", config_dir().map(|d| d.display().to_string()).unwrap_or_else(|| "(none)".into())),
+    };
+    format!("{APP_NAME} {}; {place}", build_desc())
 }
 
 fn env(k: &str) -> Option<PathBuf> {
@@ -75,16 +105,25 @@ fn folder(stable: bool) -> &'static str {
 
 /// Settings and the user's own control lists.
 pub fn config_dir() -> Option<PathBuf> {
+    if let Some(p) = portable_dir() {
+        return Some(p.to_path_buf());
+    }
     Some(config_base()?.join(folder(!TESTING)))
 }
 
 /// Last-run summary.
 pub fn state_dir() -> Option<PathBuf> {
+    if let Some(p) = portable_dir() {
+        return Some(p.to_path_buf());
+    }
     Some(local_base("XDG_STATE_HOME", ".local/state")?.join(folder(!TESTING)))
 }
 
 /// RetroArch slang shaders (shared by both channels).
 pub fn shaders_dir() -> PathBuf {
+    if let Some(p) = portable_dir() {
+        return p.join("slang-shaders");
+    }
     local_base("XDG_DATA_HOME", ".local/share")
         .unwrap_or_default()
         .join(folder(true))
@@ -94,6 +133,9 @@ pub fn shaders_dir() -> PathBuf {
 /// Default recordings folder (shared by both channels).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn recordings_dir() -> PathBuf {
+    if let Some(p) = portable_dir() {
+        return p.join("recordings");
+    }
     home().unwrap_or_default().join("Videos").join("LookinGlass")
 }
 
@@ -101,7 +143,7 @@ pub fn recordings_dir() -> PathBuf {
 /// settings and control lists, so testing begins from the familiar setup.
 /// Never writes to the normal app's folders.
 pub fn seed_testing_settings() {
-    if !TESTING {
+    if !TESTING || portable_dir().is_some() {
         return;
     }
     let (Some(base), Some(dir)) = (config_base(), config_dir()) else { return };
