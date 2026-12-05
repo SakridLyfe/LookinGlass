@@ -11,11 +11,12 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Controllers => "LookinGlass — Controllers",
-            Self::KeyMap => "LookinGlass — Key map",
-        }
+    fn title(self) -> String {
+        let what = match self {
+            Self::Controllers => "Controllers",
+            Self::KeyMap => "Key map",
+        };
+        format!("{} — {what}", crate::paths::APP_NAME)
     }
     fn size(self) -> (f64, f64) {
         match self {

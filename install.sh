@@ -85,9 +85,11 @@ fi
 ARGS=""
 [[ -f "$ARGS_FILE" ]] && ARGS="$(<"$ARGS_FILE")"
 
-cargo build --release
+# The normal (stable) app, built in its own target dir so the testing build
+# in target/release (plain `cargo build`) stays as it is. See src/paths.rs.
+LOOKINGLASS_CHANNEL=stable cargo build --release --target-dir target/stable
 
-install -Dm755 target/release/lookinglass "$BIN_DIR/lookinglass"
+install -Dm755 target/stable/release/lookinglass "$BIN_DIR/lookinglass"
 install -Dm644 packaging/lookinglass.svg "$ICONS/lookinglass.svg"
 mkdir -p "$APPS"
 sed -e "s|@BIN@|$BIN_DIR/lookinglass|g" -e "s|@ARGS@|$ARGS|g" -e "s| *$||" \

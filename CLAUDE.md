@@ -19,6 +19,16 @@ app (standard or portable).
 | [README.md](README.md) | user docs and all measurements (Linux and a Windows section) |
 | [INPUT.md](INPUT.md) | controller bridge (`lookinglass-pad`, Linux-only) |
 
+## Testing build vs. the normal app
+
+A plain `cargo build` makes **LookinGlass Testing**. It has its own
+settings and last-run folders, its own window class
+`lookinglass-testing`, and "Testing" in the title. The installed app is
+built with `LOOKINGLASS_CHANNEL=stable` (`install.sh` does this in
+`target/stable`), so testing never disturbs it. All directories come from
+`src/paths.rs`; don't build paths anywhere else. Use the testing build
+for every run and measurement, and leave the user's installed app alone.
+
 ## Working rules
 
 - Platform code is behind `cfg`. Linux: V4L2 capture, Wayland feedback,
@@ -50,6 +60,14 @@ should leave Linux unchanged. Things to check:
 - the pacer's `FLAG_ON_GRID`, never set on Wayland
 
 1. `git pull`, `cargo build --release`, `cargo test`, then a 30 s run.
+   This is now the testing build. Check that its window shows "LookinGlass
+   Testing", that it copied `~/.config/lookinglass` to
+   `~/.config/lookinglass-testing` on first run, and that "Center window"
+   still works (the KWin script matches the `lookinglass-testing` class).
+   Then run `./install.sh` once, and confirm the installed app still says
+   `LookinGlass 0.1.0` with `--version` and uses `~/.config/lookinglass`.
+   The testing window has no `.desktop` entry, so KDE may show a generic
+   icon for it; that's expected.
    Compare the summary with README's Linux numbers (VRR: driver ts → on
    screen ≈ 1.24 ms p50, zero judder).
 2. Then the Linux installer tasks in PACKAGING.md (Arch PKGBUILD, AppImage).

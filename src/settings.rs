@@ -1,23 +1,16 @@
-//! Small persistent settings (key=value), e.g. volume and mute.
-//! Linux: $XDG_CONFIG_HOME/lookinglass/settings.conf
-//! Windows: %APPDATA%\LookinGlass\settings.conf
+//! Small persistent settings (key=value), e.g. volume and mute, in
+//! `settings.conf` in `paths::config_dir()` (separate for the testing build).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Where control lists of the user's own go (controls.rs).
 pub fn controls_dir() -> Option<PathBuf> {
-    Some(path()?.parent()?.join("controls"))
+    Some(crate::paths::config_dir()?.join("controls"))
 }
 
 fn path() -> Option<PathBuf> {
-    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let dir = if cfg!(windows) {
-        env("APPDATA")?.join("LookinGlass")
-    } else {
-        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config")))?.join("lookinglass")
-    };
-    Some(dir.join("settings.conf"))
+    Some(crate::paths::config_dir()?.join("settings.conf"))
 }
 
 #[derive(Default)]

@@ -50,6 +50,19 @@ cargo build --release
 ./target/release/lookinglass --fullscreen --monitor DP-6  # fullscreen + VRR (recommended)
 ```
 
+A plain `cargo build` makes the **testing build**, "LookinGlass Testing".
+It keeps its own settings and last-run summary
+(`~/.config/lookinglass-testing`, `~/.local/state/lookinglass-testing`;
+on Windows `%APPDATA%\LookinGlass Testing`,
+`%LOCALAPPDATA%\LookinGlass Testing`) and its own window class
+(`lookinglass-testing`). That way trying a change never touches the
+installed app. On its first run it copies the installed app's settings and
+control lists. Shaders and recordings are shared.
+
+The normal app is built with `LOOKINGLASS_CHANNEL=stable`; `install.sh`
+does that in `target/stable`, and so will the installers. `--version`
+shows which build is which.
+
 Options (`--help`):
 
 | option | meaning |
@@ -64,6 +77,7 @@ Options (`--help`):
 | `--dump PATH.ppm` | save one GPU-converted frame (colour check) |
 | `--restart-every SECS` | force capture renegotiation periodically (tests recovery) |
 | `--warmup N` | frames left out of the summary (default 60) |
+| `-V`, `--version` | version, git hash, and whether it's the testing build |
 
 ### Menus
 

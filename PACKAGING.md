@@ -10,7 +10,12 @@ choice of two kinds of install:
   from anywhere, such as a USB stick. It keeps its settings beside itself
   and leaves nothing behind on the machine.
 
-Status: planned, not started (2026-12-05). Track progress in
+Status (2026-12-05): directories are now decided in one place
+(`src/paths.rs`), and builds come in two channels: a plain `cargo build`
+is the **testing build** ("LookinGlass Testing", own settings), and
+`LOOKINGLASS_CHANNEL=stable` is the **normal app**. Every installer and
+release build must set `LOOKINGLASS_CHANNEL=stable`. The rest is
+planned, not started. Track progress in
 [PARITY.md](PARITY.md) under *Install and distribution*.
 
 ## Today
@@ -22,26 +27,23 @@ Status: planned, not started (2026-12-05). Track progress in
   RetroArch shaders.
 - Windows: nothing. You run `target\release\lookinglass.exe` from a build.
 
-Where things are kept today:
+Where things are kept today (`src/paths.rs`; the testing build uses
+`lookinglass-testing` / `LookinGlass Testing` for the first two rows):
 
 | What | Linux | Windows |
 |---|---|---|
 | settings, custom control lists | `$XDG_CONFIG_HOME/lookinglass` (`~/.config/lookinglass`) | `%APPDATA%\LookinGlass` |
 | last-run summary | `$XDG_STATE_HOME/lookinglass` (`~/.local/state/lookinglass`) | `%LOCALAPPDATA%\LookinGlass` |
-| shaders | `$XDG_DATA_HOME/lookinglass/slang-shaders` | broken: relative `.local/share/...` path, see PARITY.md |
-| recordings | `~/Videos/LookinGlass` (`--record-dir`) | (no recording yet) |
-
-These are worked out in `src/settings.rs`, `src/main.rs` (`shaders_dir`,
-the last-run path) and `src/controls.rs` (via settings).
+| shaders (shared) | `$XDG_DATA_HOME/lookinglass/slang-shaders` | `%LOCALAPPDATA%\LookinGlass\slang-shaders` |
+| recordings (shared) | `~/Videos/LookinGlass` (`--record-dir`) | (no recording yet) |
 
 ## Design
 
 ### Portable mode (shared code, do first)
 
-1. Add `src/paths.rs` as the one place that decides directories:
-   `config_dir()`, `state_dir()`, `data_dir()` (shaders) and
-   `recordings_dir()`. Move every lookup listed above into it. That also
-   fixes the Windows shader path (use `%LOCALAPPDATA%\LookinGlass`).
+1. Done: `src/paths.rs` is the one place that decides directories
+   (`config_dir()`, `state_dir()`, `shaders_dir()`, `recordings_dir()`),
+   with the stable/testing channel and `--version`.
 2. Portable rule, the same on both platforms: if a directory named
    **`LookinGlass-data`** sits next to the executable, every directory
    above lives inside it, and nothing is written anywhere else.
@@ -168,7 +170,7 @@ Signing (e.g. Azure Trusted Signing) can come later.
 
 | # | Task | Where |
 |---|---|---|
-| 1 | `src/paths.rs` + portable rule + version display | either (shared code) |
+| 1 | ~~`src/paths.rs`~~ (done) + portable rule + version in Settings menu | either (shared code) |
 | 2 | CI workflow (build both platforms) | either |
 | 3 | Windows app changes (icon, version resource, no console + log file, static CRT) | Windows |
 | 4 | Windows installer (Inno Setup, standard/portable) + zip | Windows |

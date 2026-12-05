@@ -5,7 +5,7 @@ tracks where each feature stands. **Update it in the same commit as any
 change that adds, removes or fixes a feature on either platform**, and
 bump the date.
 
-Last updated: 2026-12-05 (after the Windows port was merged).
+Last updated: 2026-12-05 (testing build kept separate).
 
 Legend:
 - ✅ works and was tested on this platform
@@ -27,7 +27,7 @@ Legend:
 | Center window | ✅ KWin script | 🟡 winit | |
 | Find the main display (On launch ▸ main display) | ✅ kscreen-doctor | ❌ | Windows falls back to the window's monitor |
 | Scaling: Smooth, FSR 1, Pixel | ✅ | 🟡 | shared GPU code |
-| Shader presets (RetroArch slang) | ✅ | ❌ | `shaders_dir()` uses `$HOME/.local/share`, so on Windows it's a relative path. Nothing on Windows downloads the shaders (`install.sh --with-shaders` on Linux). |
+| Shader presets (RetroArch slang) | ✅ | ❌ | Windows looks in `%LOCALAPPDATA%\LookinGlass\slang-shaders` now, but nothing downloads them there (Linux: `install.sh --with-shaders`); PACKAGING.md task 7 |
 | HDR output (HDR10 swapchain) | ✅ | 🟡 | Windows: source HDR is detected, output not tried |
 | Switch the card between HDR passthrough and tonemap | ✅ sc0710 module params + udev rule | ❌ | Windows: set in Elgato's 4K Capture Utility |
 | Source profiles | ✅ | 🟡 | |
@@ -73,6 +73,8 @@ See [PACKAGING.md](PACKAGING.md) for the plan.
 
 | Feature | Linux | Windows | Notes |
 |---|---|---|---|
+| Testing build kept apart from the installed app (own name, settings, window class) | 🟡 not run yet | ✅ | `src/paths.rs`; plain `cargo build` = testing, `LOOKINGLASS_CHANNEL=stable` = normal |
+| `--version` | 🟡 | ✅ | |
 | Standard install (app menu, uninstall) | 🟡 `install.sh` (per user, builds from source) | ❌ | plan: Arch package / Windows installer |
 | Portable install (one folder, settings beside the program) | ❌ | ❌ | plan: `portable` marker file, AppImage / zip |
 | Prebuilt release downloads | ❌ | ❌ | plan: GitHub Actions on tags |
