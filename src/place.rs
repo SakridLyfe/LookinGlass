@@ -39,10 +39,11 @@ fn kwin_center(output: Option<&str>) -> Result<(), String> {
         ),
         None => "w.output".to_string(),
     };
+    let app_id = crate::paths::APP_ID;
     let script = format!(
         r#"(function () {{
     for (const w of workspace.windowList()) {{
-        if (w.pid !== {pid} || w.resourceClass !== "lookinglass" || w.fullScreen) continue;
+        if (w.pid !== {pid} || w.resourceClass !== "{app_id}" || w.fullScreen) continue;
         const out = {find_out};
         if (!out) return;
         const g = out.geometry;

@@ -18,6 +18,7 @@ mod panel;
 #[cfg(target_os = "linux")]
 mod record;
 mod pacing;
+mod paths;
 mod place;
 mod render;
 mod response;
@@ -57,6 +58,7 @@ lookinglass [options]
   --audio-quantum N    audio frames per cycle (default: Audio buffer setting, 128 = 2.7 ms)
   --restart-every SECS force a capture renegotiation periodically (tests recovery)
   --pace on|off        vblank-phase pacing on fixed-refresh outputs (default on)
+  -V, --version        print the version and build (testing or stable)
 left edge (hover): menu (Fullscreen > displays, Windowed > content sizes); double-click: fullscreen
 audio: mouse wheel or Up/Down = volume, M = mute (volume bar: hover the bottom centre)
 recording (menu > Record): Alt+F9 start/stop recording, Alt+F10 save replay
@@ -140,6 +142,10 @@ fn parse_args() -> Result<Args> {
             "--pace" => a.pace = val()? != "off",
             "-h" | "--help" => {
                 println!("{HELP}");
+                std::process::exit(0);
+            }
+            "-V" | "--version" => {
+                println!("{} {}", paths::APP_NAME, paths::build_desc());
                 std::process::exit(0);
             }
             _ => bail!("unknown argument {arg}\n{HELP}"),
@@ -422,9 +428,7 @@ impl App {
         }
         #[cfg(target_os = "linux")]
         {
-            let dir = self.args.record_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(|| {
-                std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Videos/LookinGlass")
-            });
+            let dir = self.args.record_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(paths::recordings_dir);
             self.recorder = Some(record::Recorder::new(record::Settings {
                 device: self.device.clone(),
                 card_name: self.card_name.clone(),
@@ -1005,16 +1009,13 @@ impl App {
 
     fn title(&self) -> String {
         let p = self.profile();
-        if p == "Default" { format!("LookinGlass — {}", self.device) } else { format!("LookinGlass — {p}") }
+        let name = paths::APP_NAME;
+        if p == "Default" { format!("{name} — {}", self.device) } else { format!("{name} — {p}") }
     }
 
     /// Where RetroArch slang shaders live (git clone of libretro/slang-shaders).
     fn shaders_dir() -> std::path::PathBuf {
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
-        base.join("lookinglass/slang-shaders")
+        paths::shaders_dir()
     }
 
     /// Category → preset paths (relative to shaders_dir), sorted.
@@ -1685,7 +1686,7 @@ impl App {
         #[cfg(target_os = "linux")]
         {
             use winit::platform::wayland::WindowAttributesExtWayland;
-            attrs = attrs.with_name("lookinglass", "lookinglass");
+            attrs = attrs.with_name(paths::APP_ID, paths::APP_ID);
         }
         // Where to open. Command-line flags win; otherwise Settings ▸ On
         // launch. A windowed start on a given display is moved
@@ -1777,9 +1778,7 @@ impl App {
         self.refresh_device_lists();
         #[cfg(target_os = "linux")]
         {
-            let dir = self.args.record_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(|| {
-                std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Videos/LookinGlass")
-            });
+            let dir = self.args.record_dir.clone().map(std::path::PathBuf::from).unwrap_or_else(paths::recordings_dir);
             self.recorder = Some(record::Recorder::new(record::Settings {
                 device: self.device.clone(),
                 card_name: self.card_name.clone(),
@@ -2509,15 +2508,9 @@ fn main_display_name() -> Option<String> {
     .clone()
 }
 
-/// $XDG_STATE_HOME/lookinglass/last-run.txt (Linux), %LOCALAPPDATA%\LookinGlass\last-run.txt (Windows).
+/// last-run.txt in `paths::state_dir()` (separate for the testing build).
 fn summary_path() -> Option<std::path::PathBuf> {
-    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-    let dir = if cfg!(windows) {
-        env("LOCALAPPDATA")?.join("LookinGlass")
-    } else {
-        env("XDG_STATE_HOME").or_else(|| env("HOME").map(|h| h.join(".local/state")))?.join("lookinglass")
-    };
-    Some(dir.join("last-run.txt"))
+    Some(paths::state_dir()?.join("last-run.txt"))
 }
 
 /// Service commands that wake or connect the console (none if it's connected).
@@ -2558,6 +2551,8 @@ fn main() -> Result<()> {
         .format_timestamp_millis()
         .init();
     let args = parse_args()?;
+    log::info!("{} {}", paths::APP_NAME, paths::build_desc());
+    paths::seed_testing_settings();
 
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
     let proxy: Arc<Mutex<EventLoopProxy<UserEvent>>> = Arc::new(Mutex::new(event_loop.create_proxy()));
