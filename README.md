@@ -643,8 +643,13 @@ Notes:
   (WASAPI's queued audio plus engine latency). Both the Elgato input and
   the G935 run a fixed 10 ms shared-mode period (`IAudioClient3` min = max
   = 480 frames), so the 128-frame request is ignored and low-latency shared
-  mode isn't available. Only exclusive mode (3 ms minimum period) goes much
-  lower; it isn't implemented (cpal has no exclusive mode).
+  mode isn't available. Only exclusive mode (3 ms minimum period) would go
+  much lower, and it isn't usable here: opening the card's audio endpoint
+  in WASAPI exclusive mode (event-driven, 3 ms period, own code) crashed
+  Windows with `PAGE_FAULT_IN_NONPAGED_AREA` in Elgato's `SC0710.X64.SYS`
+  (driver 1.1.0.195, 2021). That driver also crashed the machine several
+  times the same night without LookinGlass running, so it's unstable on
+  its own; the exclusive code was removed and audio stays in shared mode.
 
 ## Layout
 
@@ -652,7 +657,7 @@ Notes:
 src/main.rs           args, winit app, frame-driven loop, keys
 src/capture/mod.rs    CaptureSource trait, Frame, Mailbox, counters
 src/capture/v4l2.rs   Linux backend
-src/capture/mf.rs     Windows backend (stub)
+src/capture/mf.rs     Windows backend (Media Foundation)
 src/render.rs         wgpu renderer
 src/common.wgsl, convert.wgsl, blit.wgsl
 src/feedback/         wp_presentation (Linux), stub elsewhere

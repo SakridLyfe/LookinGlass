@@ -39,6 +39,9 @@ Status (2026-12-03):
   until a run logs "pacing: compositor deadline" and holds frames.
   Windowed runs need `launch_mode=windowed` in
   `%APPDATA%\LookinGlass\settings.conf` (there is no `--windowed`).
+- Task 7 (2026-12-05): audio works in WASAPI shared mode at ≥ 61 ms.
+  Exclusive mode for the card's input crashed Elgato's driver
+  (`SC0710.X64.SYS`, BSOD), so it was removed; details under task 7.
 
 This file is the hand-over for the Windows session: set up the machine, then
 work through the task list.
@@ -161,9 +164,16 @@ where relevant.
      also gives no capture timestamps; the input part is now reported as
      the packet length, a floor ("latency ≈ ≥ …" in the summary).
    - Going lower needs WASAPI exclusive mode (3 ms periods), which cpal
-     lacks: own WASAPI code for the card input (nobody else uses that
-     endpoint) and/or the output (which would lock the headset to
-     LookinGlass while it runs). Not done; it's a trade-off to decide.
+     lacks. Tried for the card input only (own WASAPI code, event-driven,
+     minimum period, shared mode as fallback): the first run blue-screened
+     with `PAGE_FAULT_IN_NONPAGED_AREA`, failing in `SC0710.X64.SYS`
+     (Elgato driver 1.1.0.195, 2021-09). The same driver hung or crashed
+     the PC four more times that night (2026-12-04/05), mostly with
+     LookinGlass not running, and Windows wrote no dump. The code was
+     dropped; audio stays in shared mode (≥ 61 ms).
+   - Before trying again: install a newer Elgato driver, check the card is
+     stable on its own for a while, and start with exclusive mode at the
+     default 10 ms period rather than the 3 ms minimum.
 8. **Recording (later).**
    - On Linux, recording runs GPU Screen Recorder as a second reader of the
      card (`src/record.rs`). On Windows the card can only be opened by one
