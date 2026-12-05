@@ -5,7 +5,7 @@ tracks where each feature stands. **Update it in the same commit as any
 change that adds, removes or fixes a feature on either platform**, and
 bump the date.
 
-Last updated: 2026-12-05 (Windows installer, portable mode, testing launchers).
+Last updated: 2026-12-05 (recording on Windows left to ShadowPlay; controller bridge on Windows: possible, plan in INPUT.md).
 
 Legend:
 - ✅ works and was tested on this platform
@@ -47,7 +47,7 @@ Legend:
 
 | Feature | Linux | Windows | Notes |
 |---|---|---|---|
-| Send to console, key map, keyboard and mouse, gyro | ✅ `lookinglass-pad` service | ❌ | needs raw Bluetooth HCI; Windows would need a custom driver, so it's probably Linux-only for good |
+| Send to console, key map, keyboard and mouse, gyro | ✅ `lookinglass-pad` service | ❌ | Windows' Bluetooth stack can't do it, but a USB adapter on the WinUSB driver with our own HCI code can (no custom driver). Needs a second adapter on this PC. Plan: INPUT.md, *Windows* |
 | Controller overlay | ✅ | ❌ | reads the bridge's stats |
 | Game control lists | ✅ | ➖ | built in, but only used by the bridge |
 
@@ -55,8 +55,8 @@ Legend:
 
 | Feature | Linux | Windows | Notes |
 |---|---|---|---|
-| Record, instant replay, save replay | ✅ GPU Screen Recorder | ❌ | WINDOWS.md task 8 (MF sink writer + NVENC) |
-| Open recordings folder | ✅ | ❌ | |
+| Record, instant replay, save replay | ✅ GPU Screen Recorder | ➖ use NVIDIA ShadowPlay | low priority: Windows keeps using ShadowPlay (records the LookinGlass window) unless built-in recording is wanted later (WINDOWS.md task 8) |
+| Open recordings folder | ✅ | ➖ | |
 
 ## Overlays and stats
 

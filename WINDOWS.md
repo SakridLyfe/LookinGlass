@@ -180,7 +180,10 @@ where relevant.
    - Before trying again: install a newer Elgato driver, check the card is
      stable on its own for a while, and start with exclusive mode at the
      default 10 ms period rather than the 3 ms minimum.
-8. **Recording (later).**
+8. **Recording (low priority, may never be done).** Decided 2026-12-05:
+   GPU Screen Recorder on Linux and NVIDIA ShadowPlay on Windows are good
+   enough, so this waits unless built-in recording is wanted. Notes kept
+   for then:
    - On Linux, recording runs GPU Screen Recorder as a second reader of the
      card (`src/record.rs`). On Windows the card can only be opened by one
      app at a time, so LookinGlass has to encode itself. Use a Media

@@ -190,6 +190,78 @@ measured again, and if the first and last full tilts differ by over 8% a
 third decides. The raw measurement is written to
 `~/.local/state/lookinglass/stick-<game>.txt`.
 
+## Windows (plan, 2026-12-05)
+
+Not built yet. Findings from the Windows machine:
+
+**What the bridge needs from the OS.** Only `bt.rs` is Linux-specific:
+- advertising, through the kernel's management socket
+- loading the console's long-term key
+- an LE L2CAP socket on the ATT channel
+- raw HCI for single-packet reports
+- the HCI monitor, for link stats
+
+The controller protocol, our own ATT server, pairing and report streaming
+(`proto.rs`, `session.rs`, the mapping in `pad.rs` / `kbm.rs`) don't depend on
+Linux.
+
+**Windows' own Bluetooth stack can't do it.** WinRT can run a GATT server and
+advertise, but:
+- it can't take a long-term key we got through the console's own key exchange
+- it doesn't send raw ACL packets
+- it doesn't let us choose the address or the full advertising data
+
+**What can: our own HCI host on a USB adapter.** Switch the adapter's driver
+to **WinUSB** (one-time, e.g. with Zadig or libwdi; no custom or signed
+kernel driver) and talk HCI to it directly:
+- HCI commands and events go over the control and interrupt endpoints.
+- ACL data goes over the bulk endpoints.
+- What we have to implement, all of it small for an LE-only peripheral:
+  - reset and init
+  - LE advertising parameters, data and enable
+  - LE Connection Complete
+  - L2CAP fixed channel 4 (ATT), with reassembly
+  - answering LE Long Term Key Request with the stored key, which replaces
+    "Load Long Term Keys"
+  - Encryption Change and Disconnection Complete
+  - Number of Completed Packets, for flow control and the stats the monitor
+    channel gives on Linux
+  - reject SMP on channel 6 if the console tries it
+- Bumble (Google's userspace stack) does all of this on Windows the same way;
+  it's a useful reference.
+- The Realtek RTL8761B needs its firmware loaded after every power-up. Linux
+  does this in the kernel; we'd do it ourselves. The files are
+  `rtl8761bu_fw.bin` and `rtl8761bu_config.bin` from linux-firmware: either
+  download them on first use, or the user points to them.
+
+**Hardware catch on this PC.** It has one adapter, the Realtek RTL8761B
+(`USB\VID_0BDA&PID_8771`), and the DualSense Edge is paired through it.
+Once that adapter is on WinUSB, Windows has no Bluetooth: the DualSense would
+have to use its USB cable, or a **second adapter** carries one of the two.
+A second one is the clean setup; one with larger LE buffers would also lift
+the ~90 reports/s cap (see *Known limits*).
+
+**Input on Windows:**
+- **DualSense:** HID (hidapi or Windows HID), including rumble and lights
+  through output reports. This replaces evdev.
+- **Keyboard and mouse:** Raw Input for movement and keys. Low-level hooks
+  (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`) swallow them while they're being sent,
+  which replaces EVIOCGRAB. Clip and hide the cursor.
+
+**Shape.** There's no privilege split to keep: WinUSB needs no admin after
+the driver swap. So the bridge can run inside LookinGlass (a thread), or as
+`lookinglass-pad.exe` behind the same line-JSON API on a named pipe. The
+Controls menu then works unchanged.
+
+**Order:**
+1. Driver swap and HCI over WinUSB: reset, read the version, load the
+   firmware.
+2. Advertise, accept the console's connection, then ATT plus the
+   existing `session.rs`.
+3. Pairing and reconnect, using the LTK reply.
+4. DualSense over HID.
+5. Keyboard and mouse.
+
 ## Known limits
 
 - The RTL8761B advertises 27-byte LE buffers: whole reports go via raw HCI,

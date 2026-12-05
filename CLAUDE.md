@@ -17,7 +17,7 @@ app (standard or portable).
 | [PACKAGING.md](PACKAGING.md) | installer plan (standard + portable, both platforms), split into tasks by machine |
 | [WINDOWS.md](WINDOWS.md) | Windows port: status, findings, remaining tasks (recording = task 8) |
 | [README.md](README.md) | user docs and all measurements (Linux and a Windows section) |
-| [INPUT.md](INPUT.md) | controller bridge (`lookinglass-pad`, Linux-only) |
+| [INPUT.md](INPUT.md) | controller bridge (`lookinglass-pad`; Linux now, Windows plan in its *Windows* section) |
 
 ## Testing build vs. the normal app
 
