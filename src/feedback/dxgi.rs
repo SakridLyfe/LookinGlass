@@ -158,7 +158,7 @@ impl DxgiFeedback {
                     self.vrr_waits += 1;
                     (t_after, FLAGS_VRR_WAIT)
                 } else {
-                    (t_vblank, FLAGS)
+                    (t_vblank, FLAGS | crate::pacing::FLAG_ON_GRID)
                 };
                 out.push((tag, Feedback::Presented { t_ns, refresh_ns: self.refresh_ns, flags }));
             } else {

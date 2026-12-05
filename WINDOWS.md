@@ -29,12 +29,16 @@ Status (2026-12-03):
   elevated terminal: `winget install Intel.PresentMon.Console`, then
   `presentmon --process_name lookinglass.exe --output_file pm.csv` while
   running; compare `MsUntilDisplayed`).
-- Task 6 is partly done: the G-Sync fullscreen (90 s) and windowed rows are
-  in README.md's Windows section. The fixed-refresh rows need G-Sync off
-  (NVIDIA Control Panel), then on DISPLAY1 (1080p 240 Hz, like DP-5):
-  `lookinglass --fullscreen --monitor \\.\DISPLAY1 --duration 90 --pace off`
-  and the same with `--pace on`. Windowed runs need `launch_mode=windowed`
-  in `%APPDATA%\LookinGlass\settings.conf` (there is no `--windowed`).
+- Task 6 is done except one open question: the G-Sync fullscreen,
+  windowed and fixed-240 Hz rows (three 90 s runs each with pacing off and
+  on) are in README.md's Windows section. Fixed-refresh judder depends on
+  the source/display phase (0 to 1279 blips unpaced). The pacer's false
+  VRR latch on Windows is fixed (`FLAG_ON_GRID`), but it hasn't been
+  measured in a bad-phase run since. Repeat
+  `lookinglass --fullscreen --monitor \\.\DISPLAY1 --duration 90 --pace on`
+  until a run logs "pacing: compositor deadline" and holds frames.
+  Windowed runs need `launch_mode=windowed` in
+  `%APPDATA%\LookinGlass\settings.conf` (there is no `--windowed`).
 
 This file is the hand-over for the Windows session: set up the machine, then
 work through the task list.

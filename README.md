@@ -598,7 +598,12 @@ Foundation's delivery, vs 0.006 on Linux). Dequeue → present done 0.70 p50
 |---|---|---|---|
 | **Fullscreen DISPLAY2, 4K 240 Hz, G-Sync (90 s)** | **0.90 / 1.11 / 1.84 (lower bound)** | **0.63 ms** | **23 / 5331** |
 | Windowed 1920x1080 on DISPLAY2, G-Sync windowed (60 s) | 1.01 / 1.42 / 1.85 (lower bound) | 0.71 ms | 31 / 3501 |
-| Fullscreen DISPLAY1, 1080p 240 Hz fixed, pacing off / on | to do: needs G-Sync off | | |
+| Fullscreen DISPLAY1, 240 Hz fixed, pacing off, run 1 (90 s) | 2.64 / 5.36 / 5.73 | 2.04 ms | 1279 / 5334 |
+| … pacing off, run 2 | 2.36 / 5.93 / 6.66 | 1.70 ms | 886 / 5340 |
+| … pacing off, run 3 | 4.00 / 4.84 / 4.92 | 0.001 ms | 0 / 5340 |
+| … pacing on, run 1 (driver hiccup at ~35 s: 12 gaps) | 3.08 / 4.49 / 5.39 | 1.20 ms | 165 / 5373 |
+| … pacing on, run 2 (before the VRR-latch fix: held 205, then wrongly "VRR") | 4.76 / 6.08 / 6.59 | 2.79 ms | 2393 / 5339 |
+| … pacing on, run 3 (after the fix; nothing to pace) | 3.43 / 4.26 / 6.14 | 0.114 ms | 4 / 5340 |
 
 Notes:
 - **Under G-Sync, "on screen" is a lower bound.** DXGI reports the QPC time
@@ -613,6 +618,22 @@ Notes:
   ~0.1 ms for sc0710 on Linux. VRR shows each frame as it arrives, so the
   screen inherits that spread (sd 0.63). Smoothing it would mean holding
   frames, trading latency for evenness.
+- **Fixed refresh (G-Sync off)** gives exact on-screen times (flags 0x3:
+  the vblank counter steps exactly 4 per frame). Windows fullscreen has no
+  compositor, so a present is shown at the very next vblank: 2.4–4.0 ms
+  p50, about 3–4 ms less than KWin's fixed-refresh rows above.
+- **Fixed-refresh judder depends on phase, not on the mode.** The Switch
+  really sends 60.000 Hz (the card's type says 59.94), so its phase against
+  the 240 Hz grid drifts very slowly and each 90 s run sits at one phase.
+  Near the latch boundary the driver's ±1.5 ms delivery jitter makes frames
+  alternate between refreshes (hundreds to thousands of 12.5/20.8 ms
+  pairs). Away from it there is no judder at all, paced or not.
+- The pacer wrongly latched "VRR" on Windows' fixed refresh: with no
+  compositor, a flip can come right after the present and look like VRR.
+  DXGI feedback now marks frames it knows flipped on the fixed grid
+  (`FLAG_ON_GRID`), and the pacer then skips its VRR guesses. Whether
+  pacing helps in a bad-phase run on Windows is not yet measured: the one
+  run after the fix happened to sit at a good phase.
 - G-Sync also covers the windowed run (enabled for "windowed and full
   screen mode"), so windowed is VRR too and only ~0.1 ms slower.
 - Audio (WASAPI via cpal, the card's endpoint found automatically)
