@@ -14,8 +14,13 @@ Status (2026-12-05): directories are now decided in one place
 (`src/paths.rs`), and builds come in two channels: a plain `cargo build`
 is the **testing build** ("LookinGlass Testing", own settings), and
 `LOOKINGLASS_CHANNEL=stable` is the **normal app**. Every installer and
-release build must set `LOOKINGLASS_CHANNEL=stable`. The rest is
-planned, not started. Track progress in
+release build must set `LOOKINGLASS_CHANNEL=stable`.
+
+Done since: the portable rule (`LookinGlass-data`), `--version`, a log
+file, the Windows app changes (icons, version info, no console, static
+CRT), the portable zip and the Inno Setup script (written, not yet
+compiled: Inno Setup isn't installed yet). Testing launchers:
+`testing.cmd` on Windows, `./install.sh --testing` on Linux. Track progress in
 [PARITY.md](PARITY.md) under *Install and distribution*.
 
 ## Today
@@ -170,10 +175,10 @@ Signing (e.g. Azure Trusted Signing) can come later.
 
 | # | Task | Where |
 |---|---|---|
-| 1 | ~~`src/paths.rs`~~ (done) + portable rule + version in Settings menu | either (shared code) |
+| 1 | ~~`src/paths.rs`, portable rule, `--version`~~ (done; portable tested on Windows); version in the Settings menu still to do | either (shared code) |
 | 2 | CI workflow (build both platforms) | either |
-| 3 | Windows app changes (icon, version resource, no console + log file, static CRT) | Windows |
-| 4 | Windows installer (Inno Setup, standard/portable) + zip | Windows |
+| 3 | ~~Windows app changes (icon, version resource, no console + log file, static CRT)~~ done | Windows |
+| 4 | Windows installer (Inno Setup, standard/portable) + zip: zip done and tested; installer script written, compile and test it | Windows |
 | 5 | Arch PKGBUILD, service/udev changes | Linux |
 | 6 | AppImage + tarball | Linux |
 | 7 | Download shaders… menu entry | either |

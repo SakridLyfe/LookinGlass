@@ -1,0 +1,4 @@
+# Batch files need CRLF; shell scripts must stay LF on any checkout.
+*.cmd text eol=crlf
+*.sh text eol=lf
+*.ico binary

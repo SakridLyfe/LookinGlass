@@ -1,5 +1,10 @@
 # LookinGlass on Windows
 
+Status (2026-12-05): installer work is under way (PACKAGING.md tasks 3-4):
+`packaging\windowsuild.ps1` builds the normal app, a portable zip and,
+with Inno Setup installed, the installer. `testing.cmd` gives the testing
+build a Start-menu entry.
+
 Status (2026-12-03):
 - **Linux works.** See README.md for the numbers.
 - **Windows builds and captures.** Tasks 1-3 below are done: the build is
