@@ -210,6 +210,8 @@ say:
 > Read WINDOWS.md and README.md, then work through the Windows task list,
 > starting with the build check.
 
-Claude's memory doesn't carry over between machines. README.md, this file
-and the git history are the shared context, so keep them updated as the
-port progresses.
+Claude Code also reads [CLAUDE.md](CLAUDE.md) by itself, which points to
+the feature chart ([PARITY.md](PARITY.md)) and the installer plan
+([PACKAGING.md](PACKAGING.md)). Claude's memory doesn't carry over between
+machines. README.md, these files and the git history are the shared
+context, so keep them updated as the port progresses.
