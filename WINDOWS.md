@@ -153,15 +153,17 @@ where relevant.
    `lookinglass --fullscreen --duration 90 --csv win-fs.csv`, then the
    others.
 
-7. **Audio check.**
-   - `src/audio.rs` uses cpal, which is WASAPI on Windows, so it should work
-     unchanged. It finds the input whose name contains the card name from
-     the capture backend.
-   - If the Elgato driver names its audio endpoint differently, pass
-     `--audio-input "<part of the name>"`. The log lists all inputs when
-     nothing matches.
-   - WASAPI shared mode with a 256-frame request should give about 10 ms.
-     Measure it and note it in the README.
+7. **Audio check.** Done; findings in README.md's Windows section.
+   - cpal/WASAPI works unchanged and finds the card's endpoint by name.
+   - Latency is ≥ 61 ms, not ~10: the Elgato input and the G935 output are
+     both fixed at a 10 ms shared-mode period (no `IAudioClient3` small
+     periods), so the requested 128 frames are ignored. The Elgato driver
+     also gives no capture timestamps; the input part is now reported as
+     the packet length, a floor ("latency ≈ ≥ …" in the summary).
+   - Going lower needs WASAPI exclusive mode (3 ms periods), which cpal
+     lacks: own WASAPI code for the card input (nobody else uses that
+     endpoint) and/or the output (which would lock the headset to
+     LookinGlass while it runs). Not done; it's a trade-off to decide.
 8. **Recording (later).**
    - On Linux, recording runs GPU Screen Recorder as a second reader of the
      card (`src/record.rs`). On Windows the card can only be opened by one

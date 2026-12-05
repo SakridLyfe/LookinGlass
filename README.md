@@ -636,9 +636,15 @@ Notes:
   run after the fix happened to sit at a good phase.
 - G-Sync also covers the windowed run (enabled for "windowed and full
   screen mode"), so windowed is VRR too and only ~0.1 ms slower.
-- Audio (WASAPI via cpal, the card's endpoint found automatically)
-  measured 44–52 ms latency, well above the ~10 ms target in WINDOWS.md
-  task 7.
+- **Audio** (WASAPI shared mode via cpal; the card's endpoint is found
+  automatically) is **at least 61 ms** from card to headset (Logitech G935,
+  USB): input ≥ 10 ms (one packet; the Elgato driver gives no capture
+  timestamps, so this part is a floor), ring 10–30 ms, output 32 ms
+  (WASAPI's queued audio plus engine latency). Both the Elgato input and
+  the G935 run a fixed 10 ms shared-mode period (`IAudioClient3` min = max
+  = 480 frames), so the 128-frame request is ignored and low-latency shared
+  mode isn't available. Only exclusive mode (3 ms minimum period) goes much
+  lower; it isn't implemented (cpal has no exclusive mode).
 
 ## Layout
 

@@ -43,6 +43,9 @@ pub struct Shared {
     pub latency_us: AtomicU64,
     pub latency_max_us: AtomicU64,
     in_lat_us: AtomicU64,
+    /// The input had no capture timestamps; its part of the latency is the
+    /// packet length, a lower bound.
+    in_lat_floor: AtomicBool,
     /// Set while the streams are being torn down: their "disconnected"
     /// errors are expected then.
     closing: AtomicBool,
@@ -160,7 +163,24 @@ impl Audio {
                 config.clone(),
                 move |data: &[f32], info: &cpal::InputCallbackInfo| {
                     let ts = info.timestamp();
+                    #[cfg(not(windows))]
                     let lat = ts.callback.duration_since(ts.capture).as_micros() as u64;
+                    // WASAPI: the capture instant is QPC (our clock) when the driver
+                    // supplies one, so measure its age against now. The Elgato
+                    // driver supplies none (no QPC position, clock position 0):
+                    // then the packet's own length is the floor, since its first
+                    // sample is at least that old on arrival.
+                    #[cfg(windows)]
+                    let lat = {
+                        let age = (crate::clock::now_ns() as u128).checked_sub(ts.capture.as_nanos()).map(|a| a / 1000);
+                        match age {
+                            Some(a) if a < 1_000_000 => a as u64,
+                            _ => {
+                                sh_in.in_lat_floor.store(true, Ordering::Relaxed);
+                                (data.len() as u64 / CHANNELS as u64) * 1_000_000 / RATE as u64
+                            }
+                        }
+                    };
                     sh_in.in_lat_us.store(lat, Ordering::Relaxed);
                     sh_in.in_chunk.store(data.len(), Ordering::Relaxed);
                     let mut r = ring_in.lock().unwrap();
@@ -280,8 +300,10 @@ impl Audio {
     fn summary_inner(&self) -> String {
         let s = &self.shared;
         format!(
-            "audio: {}; latency ≈ {:.1} ms (max {:.1}); {} underruns{}, {} trims; volume {:.0}%{}",
+            "audio: {}, input packets {:.1} ms; latency ≈ {}{:.1} ms (max {:.1}); {} underruns{}, {} trims; volume {:.0}%{}",
             self.desc,
+            s.in_chunk.load(Ordering::Relaxed) as f64 / CHANNELS as f64 * 1000.0 / RATE as f64,
+            if s.in_lat_floor.load(Ordering::Relaxed) { "≥ " } else { "" },
             s.latency_us.load(Ordering::Relaxed) as f64 / 1000.0,
             s.latency_max_us.load(Ordering::Relaxed) as f64 / 1000.0,
             s.underruns.load(Ordering::Relaxed),
