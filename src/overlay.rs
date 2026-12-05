@@ -701,17 +701,21 @@ impl Overlay {
         }
         let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [size.0, size.1], pixels_per_point: ppp };
         self.renderer.update_buffers(device, queue, encoder, &prims, &screen);
+        // Clear even when there's nothing to draw: the target is composited
+        // anyway, and skipping the clear left the previous frame there, e.g.
+        // the last, faint step of the side menu's fade-out (stuck on screen
+        // when no video frame follows to repaint).
+        let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("overlay"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
         if !prims.is_empty() {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("overlay"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            });
             self.renderer.render(&mut pass.forget_lifetime(), &prims, &screen);
         }
         for id in &textures.free {
