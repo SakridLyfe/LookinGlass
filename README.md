@@ -22,6 +22,9 @@ same time), then **latency**.
 - Per-frame instrumentation, including real scanout times from Wayland
   `wp_presentation` feedback, and a p50/p99 summary on exit.
 
+Runs on Linux and Windows. What works where: [PARITY.md](PARITY.md).
+Installers (standard and portable) are planned: [PACKAGING.md](PACKAGING.md).
+
 ## Install (Linux)
 
 ```sh

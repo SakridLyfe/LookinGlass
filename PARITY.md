@@ -1,0 +1,79 @@
+# Feature parity: Linux and Windows
+
+The goal is one app with the same features on both platforms. This chart
+tracks where each feature stands. **Update it in the same commit as any
+change that adds, removes or fixes a feature on either platform**, and
+bump the date.
+
+Last updated: 2026-12-05 (after the Windows port was merged).
+
+Legend:
+- ✅ works and was tested on this platform
+- 🟡 should work (shared code) or works partly, but isn't tested here
+- ❌ missing or broken
+- ➖ doesn't apply on this platform
+
+## Capture and display
+
+| Feature | Linux | Windows | Notes |
+|---|---|---|---|
+| Capture from the 4K60 Pro MK.2 | ✅ V4L2, sc0710 driver | ✅ Media Foundation, Elgato driver | Windows: one app at a time can open the card |
+| Native formats, no conversion on the CPU | ✅ YUYV, BGR3 | ✅ YUY2, RGB24 (flipped) | |
+| Recovery (watchdog, renegotiation, Restart capture) | ✅ | ✅ | |
+| Presentation feedback (on-screen time) | ✅ wp_presentation | ✅ DXGI frame statistics | Windows VRR: lower bound |
+| VRR | ✅ KWin | ✅ G-Sync | |
+| Phase pacer (fixed refresh) | ✅ | 🟡 | Windows: false VRR latch fixed; bad-phase run not measured |
+| Fullscreen, windowed, content sizes | ✅ | ✅ | |
+| Center window | ✅ KWin script | 🟡 winit | |
+| Find the main display (On launch ▸ main display) | ✅ kscreen-doctor | ❌ | Windows falls back to the window's monitor |
+| Scaling: Smooth, FSR 1, Pixel | ✅ | 🟡 | shared GPU code |
+| Shader presets (RetroArch slang) | ✅ | ❌ | `shaders_dir()` uses `$HOME/.local/share`, so on Windows it's a relative path. Nothing on Windows downloads the shaders (`install.sh --with-shaders` on Linux). |
+| HDR output (HDR10 swapchain) | ✅ | 🟡 | Windows: source HDR is detected, output not tried |
+| Switch the card between HDR passthrough and tonemap | ✅ sc0710 module params + udev rule | ❌ | Windows: set in Elgato's 4K Capture Utility |
+| Source profiles | ✅ | 🟡 | |
+
+## Audio
+
+| Feature | Linux | Windows | Notes |
+|---|---|---|---|
+| Play the card's audio | ✅ ~50 ms | ✅ ≥ 61 ms | Windows: fixed 10 ms shared-mode periods |
+| Audio buffer menu | ✅ | 🟡 | no effect on Windows (driver periods are fixed) |
+| Output / input device menus | ✅ | 🟡 | |
+| A/V mode (low latency / force sync) | ✅ | 🟡 | |
+| Exclusive / low-latency audio | ➖ | ❌ | crashed Elgato's driver (WINDOWS.md task 7) |
+| Warning about double audio from `switch2-audio` | ✅ | ➖ | |
+
+## Controls (controller bridge)
+
+| Feature | Linux | Windows | Notes |
+|---|---|---|---|
+| Send to console, key map, keyboard and mouse, gyro | ✅ `lookinglass-pad` service | ❌ | needs raw Bluetooth HCI; Windows would need a custom driver, so it's probably Linux-only for good |
+| Controller overlay | ✅ | ❌ | reads the bridge's stats |
+| Game control lists | ✅ | ➖ | built in, but only used by the bridge |
+
+## Recording
+
+| Feature | Linux | Windows | Notes |
+|---|---|---|---|
+| Record, instant replay, save replay | ✅ GPU Screen Recorder | ❌ | WINDOWS.md task 8 (MF sink writer + NVENC) |
+| Open recordings folder | ✅ | ❌ | |
+
+## Overlays and stats
+
+| Feature | Linux | Windows | Notes |
+|---|---|---|---|
+| Menu bar and menus | ✅ | ✅ | |
+| Performance overlay | ✅ | 🟡 | |
+| Summary log and `last-run.txt` | ✅ | ✅ | |
+| `--csv` per-frame stats | ✅ | ✅ | |
+
+## Install and distribution
+
+See [PACKAGING.md](PACKAGING.md) for the plan.
+
+| Feature | Linux | Windows | Notes |
+|---|---|---|---|
+| Standard install (app menu, uninstall) | 🟡 `install.sh` (per user, builds from source) | ❌ | plan: Arch package / Windows installer |
+| Portable install (one folder, settings beside the program) | ❌ | ❌ | plan: `portable` marker file, AppImage / zip |
+| Prebuilt release downloads | ❌ | ❌ | plan: GitHub Actions on tags |
+| CI build check | ❌ | ❌ | both platforms, on every push |
