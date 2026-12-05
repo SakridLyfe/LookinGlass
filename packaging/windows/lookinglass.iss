@@ -8,6 +8,8 @@
 ;             LookinGlass-data folder that holds all its settings; no
 ;             shortcuts, uninstaller or registry entries.
 ; All-users install (Program Files): run the setup with /ALLUSERS.
+; Unattended: /VERYSILENT installs Standard; add /PORTABLE=1 for Portable
+; (with /DIR="..." for where).
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -23,7 +25,7 @@ AppPublisher=LookinGlass
 AppPublisherURL=https://github.com/SakridLyfe/LookinGlass
 AppSupportURL=https://github.com/SakridLyfe/LookinGlass/issues
 VersionInfoVersion={#AppVersion}
-DefaultDirName={autopf}\LookinGlass
+DefaultDirName={code:DefaultDir}
 DisableDirPage=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -69,6 +71,20 @@ begin
   Result := Portable;
 end;
 
+function InitializeSetup: Boolean;
+begin
+  Portable := ExpandConstant('{param:PORTABLE|0}') = '1';
+  Result := True;
+end;
+
+function DefaultDir(Param: String): String;
+begin
+  if Portable then
+    Result := ExpandConstant('{userdesktop}\LookinGlass Portable')
+  else
+    Result := ExpandConstant('{autopf}\LookinGlass');
+end;
+
 procedure InitializeWizard;
 begin
   ModePage := CreateInputOptionPage(wpWelcome,
@@ -77,7 +93,10 @@ begin
     True, False);
   ModePage.Add('Standard: Start-menu entry and uninstaller; settings are kept in your user profile.');
   ModePage.Add('Portable: one folder you can put anywhere, e.g. a USB stick. Settings stay in that folder, and nothing else is written to this PC.');
-  ModePage.SelectedValueIndex := 0;
+  if Portable then
+    ModePage.SelectedValueIndex := 1
+  else
+    ModePage.SelectedValueIndex := 0;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -85,11 +104,13 @@ begin
   Result := True;
   if CurPageID = ModePage.ID then
   begin
-    Portable := ModePage.SelectedValueIndex = 1;
-    if Portable then
-      WizardForm.DirEdit.Text := ExpandConstant('{userdesktop}\LookinGlass Portable')
-    else
-      WizardForm.DirEdit.Text := ExpandConstant('{autopf}\LookinGlass');
+    // Suggest the matching folder only when the choice changed, so a
+    // folder from /DIR= or a previous install is kept.
+    if Portable <> (ModePage.SelectedValueIndex = 1) then
+    begin
+      Portable := ModePage.SelectedValueIndex = 1;
+      WizardForm.DirEdit.Text := DefaultDir('');
+    end;
   end;
 end;
 

@@ -18,8 +18,9 @@ release build must set `LOOKINGLASS_CHANNEL=stable`.
 
 Done since: the portable rule (`LookinGlass-data`), `--version`, a log
 file, the Windows app changes (icons, version info, no console, static
-CRT), the portable zip and the Inno Setup script (written, not yet
-compiled: Inno Setup isn't installed yet). Testing launchers:
+CRT), the portable zip and the Inno Setup installer. Tested unattended on
+Windows: Standard install, run, uninstall (settings kept), and Portable
+(`/PORTABLE=1 /DIR=…`), which wrote nothing outside its folder. Testing launchers:
 `testing.cmd` on Windows, `./install.sh --testing` on Linux. Track progress in
 [PARITY.md](PARITY.md) under *Install and distribution*.
 
@@ -178,7 +179,7 @@ Signing (e.g. Azure Trusted Signing) can come later.
 | 1 | ~~`src/paths.rs`, portable rule, `--version`~~ (done; portable tested on Windows); version in the Settings menu still to do | either (shared code) |
 | 2 | CI workflow (build both platforms) | either |
 | 3 | ~~Windows app changes (icon, version resource, no console + log file, static CRT)~~ done | Windows |
-| 4 | Windows installer (Inno Setup, standard/portable) + zip: zip done and tested; installer script written, compile and test it | Windows |
+| 4 | ~~Windows installer (Inno Setup, standard/portable) + zip~~ done; still to do: click through the wizard once by hand | Windows |
 | 5 | Arch PKGBUILD, service/udev changes | Linux |
 | 6 | AppImage + tarball | Linux |
 | 7 | Download shaders… menu entry | either |

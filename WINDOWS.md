@@ -1,8 +1,9 @@
 # LookinGlass on Windows
 
 Status (2026-12-05): installer work is under way (PACKAGING.md tasks 3-4):
-`packaging\windowsuild.ps1` builds the normal app, a portable zip and,
-with Inno Setup installed, the installer. `testing.cmd` gives the testing
+`packaging\windowsuild.ps1` builds the normal app, a portable zip and
+the installer (Inno Setup 6 is installed; Standard and Portable tested
+unattended). `testing.cmd` gives the testing
 build a Start-menu entry.
 
 Status (2026-12-03):

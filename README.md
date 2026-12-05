@@ -600,7 +600,10 @@ Audio for live play is handled by the `switch2-audio` PipeWire loopback.
 **Install:** `packaging\windowsuild.ps1` makes the normal app's
 installer (`target\dist\LookinGlass-<version>-setup.exe`). It offers a
 standard install (Start menu, uninstaller, no admin prompt) or a portable
-one. It also makes a portable zip. Settings are in `%APPDATA%\LookinGlass`;
+one. It also makes a portable zip. It needs Inno Setup 6
+(`winget install JRSoftware.InnoSetup`). Unattended:
+`setup.exe /VERYSILENT` (Standard), adding `/PORTABLE=1 /DIR="…"` for
+Portable, or `/ALLUSERS` for Program Files. Settings are in `%APPDATA%\LookinGlass`;
 the portable copy keeps them in its `LookinGlass-data` folder instead.
 Release builds open no console window and log to
 `%LOCALAPPDATA%\LookinGlass\lookinglass.log`.

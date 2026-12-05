@@ -79,8 +79,8 @@ See [PACKAGING.md](PACKAGING.md) for the plan.
 | Own icon for the testing build (orange T) | 🟡 | ✅ | `packaging/lookinglass-testing.svg`, `packaging/windows/*.ico` |
 | Log file (`lookinglass.log`, last 3 runs, in the state folder) | 🟡 | ✅ | `src/logfile.rs` |
 | No console window; program icon and version info | ➖ | ✅ | release builds; started from a terminal, it still prints there |
-| Standard install (app menu, uninstall) | 🟡 `install.sh` (per user, builds from source) | 🟡 Inno Setup script written, not compiled yet | plan: Arch package; `packaging/windows/build.ps1` |
+| Standard install (app menu, uninstall) | 🟡 `install.sh` (per user, builds from source) | ✅ installer (`packaging/windows/build.ps1`) | Windows: install, run, uninstall tested unattended; wizard pages not clicked through yet. Linux plan: Arch package |
 | Portable mode (`LookinGlass-data` next to the program) | 🟡 code shared, not run | ✅ | `src/paths.rs` |
-| Portable package | ❌ AppImage planned | ✅ zip (`build.ps1`); installer's Portable option untested | |
+| Portable package | ❌ AppImage planned | ✅ zip and the installer's Portable option | |
 | Prebuilt release downloads | ❌ | ❌ | plan: GitHub Actions on tags |
 | CI build check | ❌ | ❌ | both platforms, on every push |
